@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import UniformTypeIdentifiers
 
 enum S3Error: LocalizedError {
     case invalidConfiguration(String)
@@ -118,6 +119,44 @@ final class S3Client {
         try fileManager.moveItem(at: temporaryURL, to: destinationURL)
     }
 
+    func uploadObject(from sourceURL: URL, key: String) async throws {
+        let sanitizedKey = key.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !sanitizedKey.isEmpty else {
+            throw S3Error.invalidRequest("Upload destination key cannot be empty.")
+        }
+
+        let resourceValues = try sourceURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard resourceValues.isRegularFile == true else {
+            throw S3Error.localFile("Only regular files can be uploaded.")
+        }
+
+        let headers = [
+            "Content-Type": contentType(for: sourceURL)
+        ]
+
+        let request = try signedRequest(method: "PUT", key: sanitizedKey, queryItems: [], headers: headers)
+        let (data, response) = try await session.upload(for: request, fromFile: sourceURL)
+        try validate(response: response, data: data)
+    }
+
+    func deleteObject(key: String) async throws {
+        let sanitizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sanitizedKey.isEmpty else {
+            throw S3Error.invalidRequest("Delete key cannot be empty.")
+        }
+
+        let request = try signedRequest(method: "DELETE", key: sanitizedKey, queryItems: [])
+        let (data, response) = try await session.data(for: request)
+        try validate(response: response, data: data)
+    }
+
+    func deleteObjects(keys: [String], progress: @escaping (String) async -> Void) async throws {
+        for key in keys {
+            await progress(key)
+            try await deleteObject(key: key)
+        }
+    }
+
     func temporaryObjectURL(for entry: S3Entry) async throws -> URL {
         let targetURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("s3explorer-previews", isDirectory: true)
@@ -158,14 +197,30 @@ final class S3Client {
         return result.isEmpty ? URL(fileURLWithPath: key).lastPathComponent : result
     }
 
-    private func signedRequest(method: String, key: String, queryItems: [URLQueryItem]) throws -> URLRequest {
+    private func signedRequest(
+        method: String,
+        key: String,
+        queryItems: [URLQueryItem],
+        headers: [String: String] = [:]
+    ) throws -> URLRequest {
         guard let url = buildURL(key: key, queryItems: queryItems) else {
             throw S3Error.invalidConfiguration("Invalid endpoint, bucket, or object key.")
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = method
+        headers.forEach { key, value in
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         return try signer.sign(request)
+    }
+
+    private func contentType(for url: URL) -> String {
+        if let type = UTType(filenameExtension: url.pathExtension),
+           let mimeType = type.preferredMIMEType {
+            return mimeType
+        }
+        return "application/octet-stream"
     }
 
     private func buildURL(key: String, queryItems: [URLQueryItem]) -> URL? {

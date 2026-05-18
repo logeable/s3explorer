@@ -16,6 +16,7 @@ struct ObjectTableView: NSViewRepresentable {
     var onDownload: (S3Entry) -> Void
     var onShare: (S3Entry) -> Void
     var onCopyKey: (S3Entry) -> Void
+    var onDelete: (S3Entry) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -161,6 +162,8 @@ struct ObjectTableView: NSViewRepresentable {
             }
             menu.addItem(.separator())
             menu.addItem(menuItem("Copy Key", action: #selector(copyKeyContextItem(_:)), entry: entry))
+            menu.addItem(.separator())
+            menu.addItem(menuItem("Delete", action: #selector(deleteContextItem(_:)), entry: entry))
             return menu
         }
 
@@ -171,6 +174,9 @@ struct ObjectTableView: NSViewRepresentable {
                 return true
             case 49:
                 preview(row: tableView.selectedRow)
+                return true
+            case 51, 117:
+                delete(row: tableView.selectedRow)
                 return true
             default:
                 return false
@@ -256,6 +262,16 @@ struct ObjectTableView: NSViewRepresentable {
             parent.onPreview(entry)
         }
 
+        private func delete(row: Int) {
+            guard row >= 0, row < parent.entries.count else {
+                return
+            }
+
+            let entry = parent.entries[row]
+            parent.selection = entry.id
+            parent.onDelete(entry)
+        }
+
         @objc private func openContextItem(_ sender: NSMenuItem) {
             guard let entry = entry(from: sender) else {
                 return
@@ -294,6 +310,14 @@ struct ObjectTableView: NSViewRepresentable {
             }
             parent.selection = entry.id
             parent.onCopyKey(entry)
+        }
+
+        @objc private func deleteContextItem(_ sender: NSMenuItem) {
+            guard let entry = entry(from: sender) else {
+                return
+            }
+            parent.selection = entry.id
+            parent.onDelete(entry)
         }
     }
 }

@@ -78,11 +78,17 @@ enum DownloadJobStatus: String, Codable {
     case failed
 }
 
+enum TransferDirection: String, Codable {
+    case download
+    case upload
+}
+
 struct DownloadJob: Identifiable, Codable, Hashable {
     var id = UUID()
     var title: String
     var detail: String
     var status: DownloadJobStatus
+    var direction: TransferDirection = .download
     var destinationPath: String?
     var createdAt = Date()
 }

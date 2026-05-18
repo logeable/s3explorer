@@ -252,6 +252,86 @@ final class S3BrowserViewModel: ObservableObject {
         await downloadFolder(prefix: currentPrefix, defaultName: defaultName.hasSuffix(".zip") ? defaultName : defaultName + ".zip")
     }
 
+    func deleteSelected() async {
+        guard let selectedEntry, let client else {
+            return
+        }
+
+        if selectedEntry.isFolder {
+            await deleteFolder(entry: selectedEntry, client: client)
+        } else {
+            await deleteObject(entry: selectedEntry, client: client)
+        }
+    }
+
+    func uploadFiles() async {
+        guard let client else {
+            return
+        }
+
+        let sourceURLs = OpenPanel.chooseFiles()
+        guard !sourceURLs.isEmpty else {
+            return
+        }
+
+        let candidates = sourceURLs.map {
+            UploadCandidate(sourceURL: $0, accessScopeURL: $0, key: objectKey(for: $0.lastPathComponent), displayName: $0.lastPathComponent)
+        }
+
+        let existingKeys = Set(entries.filter { !$0.isFolder }.map(\.key))
+        let replacementCount = candidates.filter { existingKeys.contains($0.key) }.count
+        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount) else {
+            statusText = "Upload cancelled."
+            return
+        }
+
+        await upload(candidates, client: client, emptyFolderMessage: nil)
+    }
+
+    func uploadFolder() async {
+        guard let client else {
+            return
+        }
+
+        guard let folderURL = OpenPanel.chooseFolder() else {
+            return
+        }
+
+        let candidates: [UploadCandidate]
+        do {
+            candidates = try uploadCandidates(forFolder: folderURL)
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Folder upload failed."
+            return
+        }
+
+        let emptyMessage = "This folder has no files. S3 does not store empty folders, so nothing was uploaded."
+        guard !candidates.isEmpty else {
+            statusText = emptyMessage
+            errorMessage = emptyMessage
+            return
+        }
+
+        let folderPrefix = objectKey(for: folderURL.lastPathComponent) + "/"
+        let replacementCount: Int
+        do {
+            let existingKeys = Set(try await client.listRecursive(prefix: folderPrefix).map(\.key))
+            replacementCount = candidates.filter { existingKeys.contains($0.key) }.count
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Could not check existing objects."
+            return
+        }
+
+        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount) else {
+            statusText = "Upload cancelled."
+            return
+        }
+
+        await upload(candidates, client: client, emptyFolderMessage: emptyMessage)
+    }
+
     func toggleSort(_ key: S3EntrySort) {
         if sortKey == key {
             sortDirection = sortDirection == .ascending ? .descending : .ascending
@@ -360,8 +440,179 @@ final class S3BrowserViewModel: ObservableObject {
         }
     }
 
-    private func addDownloadJob(title: String, detail: String, destinationURL: URL) -> DownloadJob.ID {
-        let job = DownloadJob(title: title, detail: detail, status: .running, destinationPath: destinationURL.path)
+    private func deleteObject(entry: S3Entry, client: S3Client) async {
+        guard DeleteConfirmation.shouldDeleteObject(entry) else {
+            statusText = "Delete cancelled."
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+        statusText = "Deleting \(entry.displayName)"
+        defer { isLoading = false }
+
+        do {
+            try await client.deleteObject(key: entry.key)
+            await loadCurrentPrefix()
+            statusText = "Deleted \(entry.displayName)."
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Delete failed."
+        }
+    }
+
+    private func deleteFolder(entry: S3Entry, client: S3Client) async {
+        isLoading = true
+        errorMessage = nil
+        statusText = "Checking objects under \(entry.displayName)"
+
+        let keys: [String]
+        do {
+            let files = try await client.listRecursive(prefix: entry.key)
+            var keySet = Set(files.map(\.key))
+            keySet.insert(entry.key)
+            keys = keySet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+            statusText = "Could not prepare delete."
+            return
+        }
+
+        isLoading = false
+        guard DeleteConfirmation.shouldDeleteFolder(entry, objectCount: keys.count) else {
+            statusText = "Delete cancelled."
+            return
+        }
+
+        isLoading = true
+        statusText = "Deleting \(entry.displayName)"
+        defer { isLoading = false }
+
+        do {
+            try await client.deleteObjects(keys: keys) { [weak self] key in
+                await MainActor.run {
+                    self?.statusText = "Deleting \(key)"
+                }
+            }
+            await loadCurrentPrefix()
+            statusText = "Deleted \(entry.displayName) and \(keys.count) object\(keys.count == 1 ? "" : "s")."
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Delete failed."
+        }
+    }
+
+    private func upload(_ candidates: [UploadCandidate], client: S3Client, emptyFolderMessage: String?) async {
+        guard !candidates.isEmpty else {
+            if let emptyFolderMessage {
+                statusText = emptyFolderMessage
+            }
+            return
+        }
+
+        let jobTitle = candidates.count == 1 ? candidates[0].displayName : "\(candidates.count) files"
+        let jobID = addDownloadJob(title: jobTitle, detail: "Starting upload", direction: .upload)
+        isLoading = true
+        errorMessage = nil
+
+        do {
+            for (index, candidate) in candidates.enumerated() {
+                statusText = "Uploading \(candidate.displayName)"
+                updateDownloadJob(jobID, detail: "\(index + 1)/\(candidates.count) \(candidate.key)", status: .running)
+
+                let scoped = candidate.accessScopeURL.startAccessingSecurityScopedResource()
+                defer {
+                    if scoped {
+                        candidate.accessScopeURL.stopAccessingSecurityScopedResource()
+                    }
+                }
+
+                try await client.uploadObject(from: candidate.sourceURL, key: candidate.key)
+            }
+
+            updateDownloadJob(jobID, detail: uploadDestinationText, status: .completed)
+            isLoading = false
+            await loadCurrentPrefix()
+            if let lastKey = candidates.last?.key,
+               let uploadedEntry = entries.first(where: { $0.key == lastKey }) {
+                selectedEntryID = uploadedEntry.id
+            }
+            statusText = "Uploaded \(candidates.count) file\(candidates.count == 1 ? "" : "s") to \(breadcrumbText)"
+        } catch {
+            isLoading = false
+            updateDownloadJob(jobID, detail: error.localizedDescription, status: .failed)
+            errorMessage = error.localizedDescription
+            statusText = "Upload failed."
+        }
+    }
+
+    private func uploadCandidates(forFolder folderURL: URL) throws -> [UploadCandidate] {
+        let scoped = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if scoped {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: folderURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            throw S3Error.localFile("Could not read the selected folder.")
+        }
+
+        let basePath = folderURL.standardizedFileURL.path
+        let rootName = folderURL.lastPathComponent
+        var candidates: [UploadCandidate] = []
+
+        for case let fileURL as URL in enumerator {
+            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            guard values.isRegularFile == true else {
+                continue
+            }
+
+            let filePath = fileURL.standardizedFileURL.path
+            let relativePath = String(filePath.dropFirst(basePath.count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !relativePath.isEmpty else {
+                continue
+            }
+
+            let uploadPath = rootName + "/" + relativePath
+            candidates.append(UploadCandidate(sourceURL: fileURL, accessScopeURL: folderURL, key: objectKey(for: uploadPath), displayName: uploadPath))
+        }
+
+        return candidates.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    private func objectKey(for relativePath: String) -> String {
+        let normalizedPath = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedPrefix = currentPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !normalizedPrefix.isEmpty else {
+            return normalizedPath
+        }
+        return normalizedPrefix + "/" + normalizedPath
+    }
+
+    private var uploadDestinationText: String {
+        currentPrefix.isEmpty ? "Bucket root" : breadcrumbText
+    }
+
+    private func addDownloadJob(
+        title: String,
+        detail: String,
+        destinationURL: URL? = nil,
+        direction: TransferDirection = .download
+    ) -> DownloadJob.ID {
+        let job = DownloadJob(
+            title: title,
+            detail: detail,
+            status: .running,
+            direction: direction,
+            destinationPath: destinationURL?.path
+        )
         downloadJobs.insert(job, at: 0)
         if downloadJobs.count > recentJobsLimit {
             downloadJobs.removeLast(downloadJobs.count - recentJobsLimit)
@@ -400,6 +651,78 @@ enum SavePanel {
         panel.isExtensionHidden = false
         return panel.runModal() == .OK ? panel.url : nil
     }
+}
+
+enum OpenPanel {
+    @MainActor
+    static func chooseFiles() -> [URL] {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = true
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    @MainActor
+    static func chooseFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = true
+        panel.prompt = "Upload"
+        panel.message = "Only files inside the selected folder are uploaded. Empty folders are skipped because S3 stores objects, not directories."
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+enum UploadConfirmation {
+    @MainActor
+    static func shouldContinueReplacing(count: Int) -> Bool {
+        guard count > 0 else {
+            return true
+        }
+
+        let alert = NSAlert()
+        alert.messageText = count == 1 ? "Replace existing object?" : "Replace \(count) existing objects?"
+        alert.informativeText = "S3 uploads write objects by key. Continuing will overwrite object\(count == 1 ? "" : "s") with the same destination key."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Replace")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+enum DeleteConfirmation {
+    @MainActor
+    static func shouldDeleteObject(_ entry: S3Entry) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(entry.displayName)?"
+        alert.informativeText = "This permanently deletes the S3 object with key:\n\(entry.key)"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @MainActor
+    static func shouldDeleteFolder(_ entry: S3Entry, objectCount: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(entry.displayName)?"
+        alert.informativeText = "S3 does not store a real folder here. This permanently deletes \(objectCount) object\(objectCount == 1 ? "" : "s") whose key starts with:\n\(entry.key)"
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: "Delete Objects")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+private struct UploadCandidate {
+    let sourceURL: URL
+    let accessScopeURL: URL
+    let key: String
+    let displayName: String
 }
 
 enum SharePresenter {

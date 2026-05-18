@@ -101,14 +101,14 @@ struct ContentView: View {
             }
 
             if !viewModel.downloadJobs.isEmpty {
-                Section("Downloads") {
+                Section("Transfers") {
                     ForEach(viewModel.downloadJobs) { job in
                         DownloadJobRow(job: job)
                             .contextMenu {
                                 Button("Show in Finder") {
                                     viewModel.revealDownload(job)
                                 }
-                                .disabled(job.destinationPath == nil)
+                                .disabled(job.direction != .download || job.destinationPath == nil)
                             }
                     }
                 }
@@ -144,6 +144,18 @@ struct ContentView: View {
                     systemImage: viewModel.searchText.isEmpty ? "tray" : "magnifyingglass",
                     description: Text(viewModel.searchText.isEmpty ? "This path is empty." : "Try a different search.")
                 )
+                .overlay(alignment: .bottom) {
+                    if viewModel.searchText.isEmpty && viewModel.hasUsableConnection {
+                        Button {
+                            Task { await viewModel.uploadFiles() }
+                        } label: {
+                            Label("Upload Files", systemImage: "doc.badge.plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(viewModel.isLoading)
+                        .padding(.bottom, 42)
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 objectTable
@@ -190,6 +202,24 @@ struct ContentView: View {
                 toggle: viewModel.toggleSort
             )
 
+            Menu {
+                Button {
+                    Task { await viewModel.uploadFiles() }
+                } label: {
+                    Label("Upload Files", systemImage: "doc.badge.plus")
+                }
+
+                Button {
+                    Task { await viewModel.uploadFolder() }
+                } label: {
+                    Label("Upload Folder", systemImage: "folder.badge.plus")
+                }
+            } label: {
+                Label("Upload", systemImage: "square.and.arrow.up")
+            }
+            .help("Upload to current path")
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+
             if let selectedEntry = viewModel.selectedEntry {
                 Divider()
                     .frame(height: 22)
@@ -200,7 +230,8 @@ struct ContentView: View {
                     preview: { Task { previewURL = await preview(selectedEntry) } },
                     download: { Task { await download(selectedEntry) } },
                     share: { Task { await share(selectedEntry) } },
-                    copyKey: { viewModel.copySelectedKey() }
+                    copyKey: { viewModel.copySelectedKey() },
+                    delete: { Task { await delete(selectedEntry) } }
                 )
             }
 
@@ -236,6 +267,9 @@ struct ContentView: View {
             onCopyKey: { entry in
                 viewModel.selectedEntryID = entry.id
                 viewModel.copySelectedKey()
+            },
+            onDelete: { entry in
+                Task { await delete(entry) }
             }
         )
     }
@@ -296,7 +330,8 @@ struct ContentView: View {
                         open: { Task { await viewModel.open(entry) } },
                         preview: { Task { previewURL = await preview(entry) } },
                         download: { Task { await download(entry) } },
-                        share: { Task { await share(entry) } }
+                        share: { Task { await share(entry) } },
+                        delete: { Task { await delete(entry) } }
                     )
 
                     Divider()
@@ -379,6 +414,11 @@ struct ContentView: View {
             return
         }
         SharePresenter.share(url: url)
+    }
+
+    private func delete(_ entry: S3Entry) async {
+        viewModel.selectedEntryID = entry.id
+        await viewModel.deleteSelected()
     }
 
     private var errorBinding: Binding<Bool> {
@@ -470,6 +510,7 @@ struct SelectedObjectActionsMenu: View {
     let download: () -> Void
     let share: () -> Void
     let copyKey: () -> Void
+    let delete: () -> Void
 
     var body: some View {
         Menu {
@@ -484,6 +525,7 @@ struct SelectedObjectActionsMenu: View {
 
             Divider()
             Button("Copy Key", action: copyKey)
+            Button("Delete", role: .destructive, action: delete)
         } label: {
             Label("Actions", systemImage: "ellipsis.circle")
         }
@@ -498,30 +540,38 @@ struct InspectorActions: View {
     let preview: () -> Void
     let download: () -> Void
     let share: () -> Void
+    let delete: () -> Void
 
     var body: some View {
-        HStack {
-            if entry.isFolder {
-                Button(action: open) {
-                    Label("Open", systemImage: "folder")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if entry.isFolder {
+                    Button(action: open) {
+                        Label("Open", systemImage: "folder")
+                    }
+                } else {
+                    Button(action: preview) {
+                        Label("Preview", systemImage: "eye")
+                    }
                 }
-            } else {
-                Button(action: preview) {
-                    Label("Preview", systemImage: "eye")
-                }
-            }
 
-            Button(action: download) {
-                Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
-            }
+                Button(action: download) {
+                    Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
+                }
 
-            if !entry.isFolder {
-                Button(action: share) {
-                    Label("Share", systemImage: "square.and.arrow.up")
+                if !entry.isFolder {
+                    Button(action: share) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
                 }
             }
+            .buttonStyle(.borderedProminent)
+
+            Button(role: .destructive, action: delete) {
+                Label("Delete", systemImage: "trash")
+            }
+            .buttonStyle(.bordered)
         }
-        .buttonStyle(.borderedProminent)
         .disabled(isLoading)
     }
 }
@@ -544,7 +594,7 @@ struct DownloadJobRow: View {
     private var systemImage: String {
         switch job.status {
         case .running:
-            return "arrow.down.circle"
+            return job.direction == .upload ? "arrow.up.circle" : "arrow.down.circle"
         case .completed:
             return "checkmark.circle"
         case .failed:
