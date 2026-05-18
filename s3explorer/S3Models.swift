@@ -33,9 +33,58 @@ struct S3Connection: Codable, Equatable {
     }
 }
 
+struct S3Profile: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String = "Default"
+    var connection = S3Connection()
+
+    var displayName: String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty {
+            return trimmedName
+        }
+
+        let bucket = connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines)
+        return bucket.isEmpty ? "Untitled Profile" : bucket
+    }
+}
+
+struct S3FavoritePath: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var prefix: String
+}
+
 enum S3EntryKind: String, Codable {
     case folder
     case object
+}
+
+enum S3EntrySort: String, CaseIterable {
+    case name
+    case size
+    case modified
+    case type
+}
+
+enum SortDirection {
+    case ascending
+    case descending
+}
+
+enum DownloadJobStatus: String, Codable {
+    case running
+    case completed
+    case failed
+}
+
+struct DownloadJob: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var title: String
+    var detail: String
+    var status: DownloadJobStatus
+    var destinationPath: String?
+    var createdAt = Date()
 }
 
 struct S3Entry: Identifiable, Hashable {
