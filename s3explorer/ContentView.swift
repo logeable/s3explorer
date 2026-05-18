@@ -218,74 +218,26 @@ struct ContentView: View {
     }
 
     private var objectTable: some View {
-        Table(viewModel.filteredEntries, selection: $viewModel.selectedEntryID) {
-            TableColumn("Name") { entry in
-                objectCell(entry: entry) {
-                    HStack(spacing: 8) {
-                        Image(systemName: entry.systemImage)
-                            .foregroundStyle(entry.isFolder ? .blue : .secondary)
-                            .frame(width: 18)
-                        Text(entry.displayName)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .width(min: 220, ideal: 320)
-
-            TableColumn("Size") { entry in
-                objectCell(entry: entry, alignment: .trailing) {
-                    Text(entry.isFolder ? "--" : entry.size.byteCountText)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-            .width(min: 90, ideal: 110, max: 140)
-
-            TableColumn("Modified") { entry in
-                objectCell(entry: entry) {
-                    Text(entry.lastModified?.listText ?? "--")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .width(min: 140, ideal: 160, max: 190)
-
-            TableColumn("Type") { entry in
-                objectCell(entry: entry) {
-                    Text(entry.isFolder ? "Folder" : (entry.fileExtension.isEmpty ? "Object" : entry.fileExtension.uppercased()))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .width(min: 80, ideal: 100, max: 130)
-        }
-    }
-
-    private func objectCell<Content: View>(
-        entry: S3Entry,
-        alignment: Alignment = .leading,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        content()
-            .frame(maxWidth: .infinity, minHeight: 22, alignment: alignment)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                viewModel.selectedEntryID = entry.id
-            }
-            .onTapGesture(count: 2) {
+        ObjectTableView(
+            entries: viewModel.filteredEntries,
+            selection: $viewModel.selectedEntryID,
+            onActivate: { entry in
                 Task { await activate(entry) }
+            },
+            onPreview: { entry in
+                Task { previewURL = await preview(entry) }
+            },
+            onDownload: { entry in
+                Task { await download(entry) }
+            },
+            onShare: { entry in
+                Task { await share(entry) }
+            },
+            onCopyKey: { entry in
+                viewModel.selectedEntryID = entry.id
+                viewModel.copySelectedKey()
             }
-            .contextMenu {
-                ObjectContextMenu(
-                    entry: entry,
-                    preview: { Task { previewURL = await preview(entry) } },
-                    open: { Task { await viewModel.open(entry) } },
-                    download: { Task { await download(entry) } },
-                    share: { Task { await share(entry) } },
-                    copyKey: {
-                        viewModel.selectedEntryID = entry.id
-                        viewModel.copySelectedKey()
-                    }
-                )
-            }
+        )
     }
 
     private var statusBar: some View {
@@ -571,29 +523,6 @@ struct InspectorActions: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(isLoading)
-    }
-}
-
-struct ObjectContextMenu: View {
-    let entry: S3Entry
-    let preview: () -> Void
-    let open: () -> Void
-    let download: () -> Void
-    let share: () -> Void
-    let copyKey: () -> Void
-
-    var body: some View {
-        if entry.isFolder {
-            Button("Open", action: open)
-            Button("Download as ZIP", action: download)
-        } else {
-            Button("Preview", action: preview)
-            Button("Download", action: download)
-            Button("Share", action: share)
-        }
-
-        Divider()
-        Button("Copy Key", action: copyKey)
     }
 }
 
