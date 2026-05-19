@@ -5,7 +5,9 @@
 //  Created by 李小龙 on 2026/5/18.
 //
 
+import AVKit
 import QuickLook
+import QuickLookUI
 import SwiftUI
 
 struct ContentView: View {
@@ -13,6 +15,7 @@ struct ContentView: View {
     @State private var previewURL: URL?
     @State private var showingProfileEditor = false
     @State private var draftProfile = S3Profile()
+    @State private var profileEditorTitle = "Connection Profile"
 
     var body: some View {
         NavigationSplitView {
@@ -27,7 +30,7 @@ struct ContentView: View {
         }
         .quickLookPreview($previewURL)
         .sheet(isPresented: $showingProfileEditor) {
-            ConnectionProfileEditor(profile: $draftProfile) {
+            ConnectionProfileEditor(title: profileEditorTitle, profile: $draftProfile) {
                 showingProfileEditor = false
                 Task { await viewModel.saveProfileAndLoad(draftProfile) }
             }
@@ -40,29 +43,65 @@ struct ContentView: View {
             Text(viewModel.errorMessage ?? "")
         }
         .task {
-            if !viewModel.hasUsableConnection {
-                editProfile()
+            if !viewModel.hasProfiles {
+                createProfile()
             }
+        }
+        .task(id: viewModel.selectedEntryID) {
+            guard let entry = viewModel.selectedEntry else {
+                viewModel.inlinePreviewState = .empty
+                return
+            }
+            await viewModel.loadInlinePreview(for: entry)
         }
     }
 
     private var sidebar: some View {
         List {
-            Section("Connection") {
-                Button {
-                    if viewModel.hasUsableConnection {
-                        Task { await viewModel.loadCurrentPrefix() }
-                    } else {
-                        editProfile()
+            Section("Profiles") {
+                if viewModel.profiles.isEmpty {
+                    Button {
+                        createProfile()
+                    } label: {
+                        Label("New Profile", systemImage: "plus")
                     }
-                } label: {
-                    Label(viewModel.profile.displayName, systemImage: viewModel.hasUsableConnection ? "externaldrive.connected.to.line.below" : "externaldrive.badge.questionmark")
+                } else {
+                    ForEach(viewModel.profiles) { profile in
+                        Button {
+                            Task { await viewModel.selectProfile(profile) }
+                        } label: {
+                            Label {
+                                Text(profile.displayName)
+                            } icon: {
+                                Image(systemName: profile.id == viewModel.profile.id ? "checkmark.circle.fill" : "externaldrive")
+                            }
+                        }
+                        .contextMenu {
+                            Button("Edit Profile") {
+                                editProfile(profile)
+                            }
+                            Button("Delete Profile", role: .destructive) {
+                                guard ProfileDeletionConfirmation.shouldDelete(profile) else {
+                                    return
+                                }
+                                Task { await viewModel.deleteProfile(profile) }
+                            }
+                        }
+                    }
                 }
 
                 Button {
-                    editProfile()
+                    createProfile()
                 } label: {
-                    Label("Edit Profile", systemImage: "slider.horizontal.3")
+                    Label("Add Profile", systemImage: "plus")
+                }
+
+                if viewModel.hasProfiles {
+                    Button {
+                        editProfile(viewModel.profile)
+                    } label: {
+                        Label("Edit Selected", systemImage: "slider.horizontal.3")
+                    }
                 }
             }
 
@@ -127,10 +166,14 @@ struct ContentView: View {
                 ContentUnavailableView {
                     Label("No Connection", systemImage: "externaldrive.badge.questionmark")
                 } description: {
-                    Text("Create a profile before browsing objects.")
+                    Text(viewModel.hasProfiles ? "Complete the selected profile before browsing objects." : "Create a profile before browsing objects.")
                 } actions: {
-                    Button("Create Profile") {
-                        editProfile()
+                    Button(viewModel.hasProfiles ? "Edit Profile" : "Create Profile") {
+                        if viewModel.hasProfiles {
+                            editProfile(viewModel.profile)
+                        } else {
+                            createProfile()
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -336,6 +379,15 @@ struct ContentView: View {
 
                     Divider()
 
+                    InlinePreviewPanel(
+                        entry: entry,
+                        state: viewModel.inlinePreviewState,
+                        copyPreview: { viewModel.copyInlinePreview() },
+                        openExternalPreview: { Task { previewURL = await preview(entry) } }
+                    )
+
+                    Divider()
+
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
                         GridRow {
                             Text("Kind").foregroundStyle(.secondary)
@@ -384,8 +436,15 @@ struct ContentView: View {
         }
     }
 
-    private func editProfile() {
-        draftProfile = viewModel.profile
+    private func createProfile() {
+        profileEditorTitle = "New Profile"
+        draftProfile = viewModel.newProfileDraft()
+        showingProfileEditor = true
+    }
+
+    private func editProfile(_ profile: S3Profile) {
+        profileEditorTitle = "Edit Profile"
+        draftProfile = profile
         showingProfileEditor = true
     }
 
@@ -576,6 +635,149 @@ struct InspectorActions: View {
     }
 }
 
+struct InlinePreviewPanel: View {
+    let entry: S3Entry
+    let state: InlinePreviewState
+    let copyPreview: () -> Void
+    let openExternalPreview: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Preview")
+                    .font(.headline)
+                Spacer()
+                if !entry.isFolder {
+                    Button(action: copyPreview) {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!canCopy)
+
+                    Button(action: openExternalPreview) {
+                        Label("Open Preview", systemImage: "eye")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            previewBody
+                .frame(maxWidth: .infinity, minHeight: 220)
+                .background(.background)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(.quaternary)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
+    private var canCopy: Bool {
+        if case .ready(let entryID, _) = state {
+            return entryID == entry.id
+        }
+        return false
+    }
+
+    @ViewBuilder
+    private var previewBody: some View {
+        switch state {
+        case .empty:
+            placeholder("Select an object to preview.", systemImage: "doc")
+        case .folder:
+            placeholder("Folders are represented by prefixes in S3.", systemImage: "folder")
+        case .loading(let entryID):
+            if entryID == entry.id {
+                ProgressView("Loading preview")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                placeholder("Preparing preview.", systemImage: "hourglass")
+            }
+        case .ready(let entryID, let url):
+            if entryID == entry.id {
+                if entry.isInlineMediaPreview {
+                    InlineMediaPreview(url: url)
+                } else {
+                    InlineQuickLookPreview(url: url)
+                }
+            } else {
+                placeholder("Preparing preview.", systemImage: "hourglass")
+            }
+        case .unsupported(let message):
+            placeholder(message, systemImage: "eye.slash")
+        case .failed(let message):
+            placeholder(message, systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    private func placeholder(_ message: String, systemImage: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 30))
+                .foregroundStyle(.secondary)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct InlineMediaPreview: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let playerView = AVPlayerView()
+        playerView.controlsStyle = .inline
+        playerView.showsFullScreenToggleButton = true
+        playerView.player = AVPlayer(url: url)
+        return playerView
+    }
+
+    func updateNSView(_ playerView: AVPlayerView, context: Context) {
+        guard context.coordinator.url != url else {
+            playerView.controlsStyle = .inline
+            return
+        }
+
+        context.coordinator.url = url
+        playerView.player = AVPlayer(url: url)
+        playerView.controlsStyle = .inline
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(url: url)
+    }
+
+    final class Coordinator {
+        var url: URL
+
+        init(url: URL) {
+            self.url = url
+        }
+    }
+}
+
+struct InlineQuickLookPreview: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> QLPreviewView {
+        let previewView = QLPreviewView(frame: .zero, style: .normal)
+        previewView?.autostarts = false
+        previewView?.previewItem = url as NSURL
+        return previewView ?? QLPreviewView()
+    }
+
+    func updateNSView(_ previewView: QLPreviewView, context: Context) {
+        previewView.autostarts = false
+        previewView.previewItem = url as NSURL
+        previewView.refreshPreviewItem()
+    }
+}
+
 struct DownloadJobRow: View {
     let job: DownloadJob
 
@@ -604,13 +806,14 @@ struct DownloadJobRow: View {
 }
 
 struct ConnectionProfileEditor: View {
+    let title: String
     @Binding var profile: S3Profile
     let onConnect: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Connection Profile")
+            Text(title)
                 .font(.title2)
                 .fontWeight(.semibold)
 
@@ -641,7 +844,7 @@ struct ConnectionProfileEditor: View {
                 Button("Cancel") {
                     dismiss()
                 }
-                Button("Connect") {
+                Button("Save") {
                     onConnect()
                 }
                 .buttonStyle(.borderedProminent)
@@ -650,6 +853,19 @@ struct ConnectionProfileEditor: View {
         }
         .padding(24)
         .frame(width: 520, height: 560)
+    }
+}
+
+enum ProfileDeletionConfirmation {
+    @MainActor
+    static func shouldDelete(_ profile: S3Profile) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(profile.displayName)?"
+        alert.informativeText = "This removes the connection profile from this Mac. It does not delete any S3 objects."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Delete Profile")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 

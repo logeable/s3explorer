@@ -115,6 +115,35 @@ struct S3Entry: Identifiable, Hashable {
         URL(fileURLWithPath: name).pathExtension.lowercased()
     }
 
+    var supportsInlinePreview: Bool {
+        !isFolder && Self.inlinePreviewExtensions.contains(fileExtension)
+    }
+
+    var isInlineImagePreview: Bool {
+        Self.inlineImagePreviewExtensions.contains(fileExtension)
+    }
+
+    var isInlineTextPreview: Bool {
+        Self.inlineTextPreviewExtensions.contains(fileExtension)
+    }
+
+    var isInlineMediaPreview: Bool {
+        Self.inlineMediaPreviewExtensions.contains(fileExtension)
+    }
+
+    var inlinePreviewLimit: Int64 {
+        switch fileExtension {
+        case "mp4", "mov", "m4v", "mp3", "wav", "m4a", "flac":
+            return 25 * 1_024 * 1_024
+        default:
+            return 10 * 1_024 * 1_024
+        }
+    }
+
+    var canAutoLoadInlinePreview: Bool {
+        supportsInlinePreview && size <= inlinePreviewLimit
+    }
+
     var systemImage: String {
         if isFolder {
             return "folder"
@@ -137,6 +166,27 @@ struct S3Entry: Identifiable, Hashable {
             return "doc"
         }
     }
+
+    private static let inlinePreviewExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "heic", "webp", "tiff", "bmp",
+        "pdf",
+        "txt", "md", "json", "xml", "csv", "log", "yaml", "yml",
+        "swift", "js", "ts", "html", "css", "py", "rb", "go", "rs", "java", "kt", "c", "cpp", "h", "hpp",
+        "mp4", "mov", "m4v", "mp3", "wav", "m4a", "flac"
+    ]
+
+    private static let inlineImagePreviewExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "heic", "webp", "tiff", "bmp"
+    ]
+
+    private static let inlineTextPreviewExtensions: Set<String> = [
+        "txt", "md", "json", "xml", "csv", "log", "yaml", "yml",
+        "swift", "js", "ts", "html", "css", "py", "rb", "go", "rs", "java", "kt", "c", "cpp", "h", "hpp"
+    ]
+
+    private static let inlineMediaPreviewExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "mp3", "wav", "m4a", "flac"
+    ]
 }
 
 extension Int64 {

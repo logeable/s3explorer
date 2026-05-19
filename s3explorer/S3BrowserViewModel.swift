@@ -9,9 +9,19 @@ import AppKit
 import Combine
 import Foundation
 
+enum InlinePreviewState: Equatable {
+    case empty
+    case folder
+    case loading(entryID: S3Entry.ID)
+    case ready(entryID: S3Entry.ID, url: URL)
+    case unsupported(String)
+    case failed(String)
+}
+
 @MainActor
 final class S3BrowserViewModel: ObservableObject {
-    @Published var profile: S3Profile
+    @Published var profiles: [S3Profile] = []
+    @Published var profile = S3Profile()
     @Published var currentPrefix = ""
     @Published var entries: [S3Entry] = []
     @Published var selectedEntryID: S3Entry.ID?
@@ -24,16 +34,23 @@ final class S3BrowserViewModel: ObservableObject {
     @Published var sortDirection: SortDirection = .ascending
     @Published var favorites: [S3FavoritePath] = []
     @Published var downloadJobs: [DownloadJob] = []
+    @Published var inlinePreviewState: InlinePreviewState = .empty
 
     private var client: S3Client?
+    private let profilesStorageKey = "s3explorer.profiles"
+    private let selectedProfileStorageKey = "s3explorer.selectedProfileID"
     private let profileStorageKey = "s3explorer.profile"
     private let legacyConnectionStorageKey = "s3explorer.connection"
     private let favoritesStorageKey = "s3explorer.favorites"
+    private let favoritesByProfileStorageKey = "s3explorer.favoritesByProfile"
     private let recentJobsLimit = 8
 
     var connection: S3Connection {
         get { profile.connection }
-        set { profile.connection = newValue }
+        set {
+            profile.connection = newValue
+            upsertCurrentProfile()
+        }
     }
 
     var hasUsableConnection: Bool {
@@ -46,6 +63,10 @@ final class S3BrowserViewModel: ObservableObject {
 
     var selectedEntry: S3Entry? {
         entries.first { $0.id == selectedEntryID }
+    }
+
+    var hasProfiles: Bool {
+        !profiles.isEmpty
     }
 
     var canGoUp: Bool {
@@ -107,33 +128,104 @@ final class S3BrowserViewModel: ObservableObject {
     }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: profileStorageKey),
-           let stored = try? JSONDecoder().decode(S3Profile.self, from: data) {
-            profile = stored
-        } else if let data = UserDefaults.standard.data(forKey: legacyConnectionStorageKey),
-                  let stored = try? JSONDecoder().decode(S3Connection.self, from: data) {
-            profile = S3Profile(name: stored.bucket.isEmpty ? "Default" : stored.bucket, connection: stored)
-        } else {
-            profile = S3Profile()
+        profiles = Self.loadProfiles(
+            profilesStorageKey: profilesStorageKey,
+            profileStorageKey: profileStorageKey,
+            legacyConnectionStorageKey: legacyConnectionStorageKey
+        )
+
+        let selectedID = UserDefaults.standard.string(forKey: selectedProfileStorageKey).flatMap(UUID.init(uuidString:))
+        if let selectedID,
+           let selected = profiles.first(where: { $0.id == selectedID }) {
+            profile = selected
+        } else if let first = profiles.first {
+            profile = first
         }
 
-        if let data = UserDefaults.standard.data(forKey: favoritesStorageKey),
-           let stored = try? JSONDecoder().decode([S3FavoritePath].self, from: data) {
-            favorites = stored
-        }
+        favorites = loadFavorites(for: profile.id)
 
         if hasUsableConnection {
             client = S3Client(connection: profile.connection)
             statusText = "Ready."
+        } else if profiles.isEmpty {
+            statusText = "Create a connection profile to start browsing."
+        } else {
+            statusText = "Complete the selected profile before browsing."
         }
+    }
+
+    func newProfileDraft() -> S3Profile {
+        var draft = S3Profile()
+        let nextNumber = profiles.count + 1
+        draft.name = nextNumber == 1 ? "Default" : "Profile \(nextNumber)"
+        return draft
     }
 
     func saveProfileAndLoad(_ editedProfile: S3Profile) async {
         profile = editedProfile
-        saveProfile()
+        upsertCurrentProfile()
+        saveProfiles()
+        saveSelectedProfileID()
+        resetBrowserState()
+
+        guard hasUsableConnection else {
+            client = nil
+            statusText = "Complete the selected profile before browsing."
+            return
+        }
+
         client = S3Client(connection: profile.connection)
-        currentPrefix = ""
         await loadCurrentPrefix()
+    }
+
+    func selectProfile(_ nextProfile: S3Profile) async {
+        guard profile.id != nextProfile.id else {
+            return
+        }
+
+        saveFavorites()
+        profile = nextProfile
+        saveSelectedProfileID()
+        favorites = loadFavorites(for: profile.id)
+        resetBrowserState()
+
+        guard hasUsableConnection else {
+            client = nil
+            statusText = "Complete the selected profile before browsing."
+            return
+        }
+
+        client = S3Client(connection: profile.connection)
+        await loadCurrentPrefix()
+    }
+
+    func deleteProfile(_ profileToDelete: S3Profile) async {
+        profiles.removeAll { $0.id == profileToDelete.id }
+        removeFavorites(for: profileToDelete.id)
+        saveProfiles()
+
+        if profile.id == profileToDelete.id {
+            if let nextProfile = profiles.first {
+                profile = nextProfile
+                saveSelectedProfileID()
+                favorites = loadFavorites(for: profile.id)
+                resetBrowserState()
+                if hasUsableConnection {
+                    client = S3Client(connection: profile.connection)
+                    await loadCurrentPrefix()
+                } else {
+                    client = nil
+                    statusText = "Complete the selected profile before browsing."
+                }
+            } else {
+                profile = S3Profile()
+                client = nil
+                favorites = []
+                UserDefaults.standard.removeObject(forKey: selectedProfileStorageKey)
+                resetBrowserState()
+                statusText = "Create a connection profile to start browsing."
+            }
+        }
     }
 
     func loadCurrentPrefix() async {
@@ -144,6 +236,7 @@ final class S3BrowserViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         shareURL = nil
+        inlinePreviewState = .empty
         statusText = "Loading \(breadcrumbText)"
         defer { isLoading = false }
 
@@ -207,6 +300,63 @@ final class S3BrowserViewModel: ObservableObject {
             errorMessage = error.localizedDescription
             statusText = "Preview failed."
             return nil
+        }
+    }
+
+    func loadInlinePreview(for entry: S3Entry) async {
+        guard !entry.isFolder else {
+            inlinePreviewState = .folder
+            return
+        }
+
+        guard entry.supportsInlinePreview else {
+            inlinePreviewState = .unsupported("No inline preview for .\(entry.fileExtension.isEmpty ? "object" : entry.fileExtension) files.")
+            return
+        }
+
+        guard entry.canAutoLoadInlinePreview else {
+            inlinePreviewState = .unsupported("Preview is available with Quick Look. Automatic inline preview is skipped for files over \(entry.inlinePreviewLimit.byteCountText).")
+            return
+        }
+
+        guard let client else {
+            inlinePreviewState = .empty
+            return
+        }
+
+        let entryID = entry.id
+        inlinePreviewState = .loading(entryID: entryID)
+
+        do {
+            let url = try await client.temporaryObjectURL(for: entry)
+            guard selectedEntryID == entryID else {
+                return
+            }
+            inlinePreviewState = .ready(entryID: entryID, url: url)
+        } catch {
+            guard selectedEntryID == entryID else {
+                return
+            }
+            inlinePreviewState = .failed(error.localizedDescription)
+        }
+    }
+
+    func copyInlinePreview() {
+        guard let selectedEntry else {
+            return
+        }
+
+        guard case .ready(let entryID, let url) = inlinePreviewState,
+              entryID == selectedEntry.id else {
+            statusText = "Inline preview is not ready."
+            return
+        }
+
+        do {
+            statusText = try InlinePreviewCopier.copy(url: url, entry: selectedEntry)
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Copy failed."
         }
     }
 
@@ -630,15 +780,99 @@ final class S3BrowserViewModel: ObservableObject {
     }
 
     private func saveProfile() {
-        if let data = try? JSONEncoder().encode(profile) {
-            UserDefaults.standard.set(data, forKey: profileStorageKey)
-        }
+        upsertCurrentProfile()
+        saveProfiles()
+        saveSelectedProfileID()
     }
 
     private func saveFavorites() {
-        if let data = try? JSONEncoder().encode(favorites) {
-            UserDefaults.standard.set(data, forKey: favoritesStorageKey)
+        var allFavorites = loadFavoritesByProfile()
+        allFavorites[profile.id.uuidString] = favorites
+        if let data = try? JSONEncoder().encode(allFavorites) {
+            UserDefaults.standard.set(data, forKey: favoritesByProfileStorageKey)
         }
+    }
+
+    private func resetBrowserState() {
+        currentPrefix = ""
+        entries = []
+        selectedEntryID = nil
+        shareURL = nil
+        searchText = ""
+        downloadJobs = []
+        inlinePreviewState = .empty
+    }
+
+    private func upsertCurrentProfile() {
+        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[index] = profile
+        } else {
+            profiles.append(profile)
+        }
+    }
+
+    private func saveProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: profilesStorageKey)
+        }
+    }
+
+    private func saveSelectedProfileID() {
+        UserDefaults.standard.set(profile.id.uuidString, forKey: selectedProfileStorageKey)
+    }
+
+    private func loadFavorites(for profileID: S3Profile.ID) -> [S3FavoritePath] {
+        let allFavorites = loadFavoritesByProfile()
+        if let stored = allFavorites[profileID.uuidString] {
+            return stored
+        }
+
+        if profiles.count <= 1,
+           let data = UserDefaults.standard.data(forKey: favoritesStorageKey),
+           let legacyFavorites = try? JSONDecoder().decode([S3FavoritePath].self, from: data) {
+            return legacyFavorites
+        }
+
+        return []
+    }
+
+    private func loadFavoritesByProfile() -> [String: [S3FavoritePath]] {
+        guard let data = UserDefaults.standard.data(forKey: favoritesByProfileStorageKey),
+              let stored = try? JSONDecoder().decode([String: [S3FavoritePath]].self, from: data) else {
+            return [:]
+        }
+        return stored
+    }
+
+    private func removeFavorites(for profileID: S3Profile.ID) {
+        var allFavorites = loadFavoritesByProfile()
+        allFavorites.removeValue(forKey: profileID.uuidString)
+        if let data = try? JSONEncoder().encode(allFavorites) {
+            UserDefaults.standard.set(data, forKey: favoritesByProfileStorageKey)
+        }
+    }
+
+    private static func loadProfiles(
+        profilesStorageKey: String,
+        profileStorageKey: String,
+        legacyConnectionStorageKey: String
+    ) -> [S3Profile] {
+        if let data = UserDefaults.standard.data(forKey: profilesStorageKey),
+           let stored = try? JSONDecoder().decode([S3Profile].self, from: data) {
+            return stored
+        }
+
+        if let data = UserDefaults.standard.data(forKey: profileStorageKey),
+           let stored = try? JSONDecoder().decode(S3Profile.self, from: data) {
+            return [stored]
+        }
+
+        if let data = UserDefaults.standard.data(forKey: legacyConnectionStorageKey),
+           let stored = try? JSONDecoder().decode(S3Connection.self, from: data) {
+            return [S3Profile(name: stored.bucket.isEmpty ? "Default" : stored.bucket, connection: stored)]
+        }
+
+        return []
     }
 }
 
@@ -723,6 +957,39 @@ private struct UploadCandidate {
     let accessScopeURL: URL
     let key: String
     let displayName: String
+}
+
+private enum InlinePreviewCopier {
+    static func copy(url: URL, entry: S3Entry) throws -> String {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+
+        if entry.isInlineTextPreview {
+            let text = try readText(from: url)
+            pasteboard.setString(text, forType: .string)
+            return "Copied preview text."
+        }
+
+        if entry.isInlineImagePreview,
+           let image = NSImage(contentsOf: url),
+           pasteboard.writeObjects([image]) {
+            return "Copied preview image."
+        }
+
+        guard pasteboard.writeObjects([url as NSURL]) else {
+            throw S3Error.localFile("Could not copy preview to the pasteboard.")
+        }
+        return "Copied preview file."
+    }
+
+    private static func readText(from url: URL) throws -> String {
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            return text
+        }
+
+        var encoding = String.Encoding.utf8
+        return try String(contentsOf: url, usedEncoding: &encoding)
+    }
 }
 
 enum SharePresenter {
