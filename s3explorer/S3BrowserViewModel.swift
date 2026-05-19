@@ -310,12 +310,12 @@ final class S3BrowserViewModel: ObservableObject {
         }
 
         guard entry.supportsInlinePreview else {
-            inlinePreviewState = .unsupported("No inline preview for .\(entry.fileExtension.isEmpty ? "object" : entry.fileExtension) files.")
+            inlinePreviewState = .unsupported("Use Quick Look to preview this file.")
             return
         }
 
         guard entry.canAutoLoadInlinePreview else {
-            inlinePreviewState = .unsupported("Preview is available with Quick Look. Automatic inline preview is skipped for files over \(entry.inlinePreviewLimit.byteCountText).")
+            inlinePreviewState = .unsupported("Use Quick Look for files over \(entry.inlinePreviewLimit.byteCountText).")
             return
         }
 

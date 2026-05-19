@@ -11,12 +11,15 @@ import SwiftUI
 struct ObjectTableView: NSViewRepresentable {
     var entries: [S3Entry]
     @Binding var selection: S3Entry.ID?
+    var sortKey: S3EntrySort
+    var sortDirection: SortDirection
     var onActivate: (S3Entry) -> Void
     var onPreview: (S3Entry) -> Void
     var onDownload: (S3Entry) -> Void
     var onShare: (S3Entry) -> Void
     var onCopyKey: (S3Entry) -> Void
     var onDelete: (S3Entry) -> Void
+    var onSort: (S3EntrySort) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -37,10 +40,11 @@ struct ObjectTableView: NSViewRepresentable {
         tableView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
         tableView.allowsMultipleSelection = false
         tableView.allowsEmptySelection = true
-        tableView.rowHeight = 28
+        tableView.rowHeight = 34
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.selectionHighlightStyle = .regular
         tableView.style = .fullWidth
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.headerView = NSTableHeaderView()
 
         addColumn(to: tableView, id: .name, title: "Name", width: 320, minWidth: 220)
@@ -60,6 +64,7 @@ struct ObjectTableView: NSViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.isUpdatingSelection = true
         tableView.reloadData()
+        context.coordinator.updateSortIndicator(in: tableView)
 
         if let selection,
            let selectedIndex = entries.firstIndex(where: { $0.id == selection }) {
@@ -138,6 +143,14 @@ struct ObjectTableView: NSViewRepresentable {
             parent.selection = parent.entries[selectedRow].id
         }
 
+        func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
+            guard let column = ColumnID(tableColumn.identifier),
+                  let sortKey = column.sortKey else {
+                return
+            }
+            parent.onSort(sortKey)
+        }
+
         @objc func handleDoubleClick(_ sender: NSTableView) {
             let row = sender.clickedRow >= 0 ? sender.clickedRow : sender.selectedRow
             activate(row: row)
@@ -187,10 +200,12 @@ struct ObjectTableView: NSViewRepresentable {
             let cell = NSTableCellView()
             let imageView = NSImageView()
             imageView.image = NSImage(systemSymbolName: entry.systemImage, accessibilityDescription: nil)
-            imageView.contentTintColor = entry.isFolder ? .systemBlue : .secondaryLabelColor
+            imageView.contentTintColor = symbolColor(for: entry)
             imageView.translatesAutoresizingMaskIntoConstraints = false
 
             let textField = NSTextField(labelWithString: entry.displayName)
+            textField.font = .systemFont(ofSize: NSFont.systemFontSize, weight: entry.isFolder ? .medium : .regular)
+            textField.textColor = .labelColor
             textField.lineBreakMode = .byTruncatingTail
             textField.translatesAutoresizingMaskIntoConstraints = false
 
@@ -200,12 +215,12 @@ struct ObjectTableView: NSViewRepresentable {
             cell.textField = textField
 
             NSLayoutConstraint.activate([
-                imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+                imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
                 imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 imageView.widthAnchor.constraint(equalToConstant: 18),
                 imageView.heightAnchor.constraint(equalToConstant: 18),
                 textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 8),
-                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
 
@@ -216,6 +231,7 @@ struct ObjectTableView: NSViewRepresentable {
             let cell = NSTableCellView()
             let textField = NSTextField(labelWithString: value)
             textField.textColor = .secondaryLabelColor
+            textField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             textField.alignment = alignment
             textField.lineBreakMode = .byTruncatingTail
             textField.translatesAutoresizingMaskIntoConstraints = false
@@ -223,12 +239,36 @@ struct ObjectTableView: NSViewRepresentable {
             cell.textField = textField
 
             NSLayoutConstraint.activate([
-                textField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+                textField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
 
             return cell
+        }
+
+        private func symbolColor(for entry: S3Entry) -> NSColor {
+            guard !entry.isFolder else {
+                return .systemBlue
+            }
+
+            switch entry.fileExtension {
+            case "jpg", "jpeg", "png", "gif", "heic", "webp", "tiff", "bmp":
+                return .systemPurple
+            case "mp4", "mov", "m4v":
+                return .systemIndigo
+            case "mp3", "wav", "m4a", "flac":
+                return .systemTeal
+            case "pdf":
+                return .systemRed
+            case "zip", "gz", "tar", "rar", "7z":
+                return .systemOrange
+            case "txt", "md", "json", "xml", "csv", "log", "yaml", "yml",
+                 "swift", "js", "ts", "html", "css", "py", "rb", "go", "rs", "java", "kt", "c", "cpp", "h", "hpp":
+                return .systemGreen
+            default:
+                return .secondaryLabelColor
+            }
         }
 
         private func menuItem(_ title: String, action: Selector, entry: S3Entry) -> NSMenuItem {
@@ -236,6 +276,21 @@ struct ObjectTableView: NSViewRepresentable {
             item.target = self
             item.representedObject = entry
             return item
+        }
+
+        fileprivate func updateSortIndicator(in tableView: NSTableView) {
+            for column in tableView.tableColumns {
+                guard let columnID = ColumnID(column.identifier),
+                      columnID.sortKey == parent.sortKey else {
+                    tableView.setIndicatorImage(nil, in: column)
+                    continue
+                }
+
+                let imageName = NSImage.Name(parent.sortDirection == .ascending
+                    ? "NSAscendingSortIndicator"
+                    : "NSDescendingSortIndicator")
+                tableView.setIndicatorImage(NSImage(named: imageName), in: column)
+            }
         }
 
         private func entry(from item: NSMenuItem) -> S3Entry? {
@@ -334,6 +389,19 @@ private enum ColumnID: String {
 
     var userInterfaceItemIdentifier: NSUserInterfaceItemIdentifier {
         NSUserInterfaceItemIdentifier(rawValue)
+    }
+
+    var sortKey: S3EntrySort? {
+        switch self {
+        case .name:
+            return .name
+        case .size:
+            return .size
+        case .modified:
+            return .modified
+        case .type:
+            return .type
+        }
     }
 }
 

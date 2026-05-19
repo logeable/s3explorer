@@ -63,19 +63,16 @@ struct ContentView: View {
                     Button {
                         createProfile()
                     } label: {
-                        Label("New Profile", systemImage: "plus")
+                        SidebarActionRow(title: "New Profile", systemImage: "plus.circle")
                     }
                 } else {
                     ForEach(viewModel.profiles) { profile in
                         Button {
                             Task { await viewModel.selectProfile(profile) }
                         } label: {
-                            Label {
-                                Text(profile.displayName)
-                            } icon: {
-                                Image(systemName: profile.id == viewModel.profile.id ? "checkmark.circle.fill" : "externaldrive")
-                            }
+                            ProfileSidebarRow(profile: profile, isSelected: profile.id == viewModel.profile.id)
                         }
+                        .buttonStyle(.plain)
                         .contextMenu {
                             Button("Edit Profile") {
                                 editProfile(profile)
@@ -93,15 +90,7 @@ struct ContentView: View {
                 Button {
                     createProfile()
                 } label: {
-                    Label("Add Profile", systemImage: "plus")
-                }
-
-                if viewModel.hasProfiles {
-                    Button {
-                        editProfile(viewModel.profile)
-                    } label: {
-                        Label("Edit Selected", systemImage: "slider.horizontal.3")
-                    }
+                    SidebarActionRow(title: "Add Profile", systemImage: "plus.circle")
                 }
             }
 
@@ -110,15 +99,13 @@ struct ContentView: View {
                     Button {
                         Task { await viewModel.goTo(prefix: "") }
                     } label: {
-                        Label(viewModel.bucketName.isEmpty ? "Bucket Root" : viewModel.bucketName, systemImage: "shippingbox")
+                        LocationSidebarRow(
+                            title: viewModel.bucketName.isEmpty ? "Bucket Root" : viewModel.bucketName,
+                            subtitle: "Root",
+                            systemImage: "shippingbox"
+                        )
                     }
-
-                    Button {
-                        viewModel.addCurrentPathToFavorites()
-                    } label: {
-                        Label("Add Current Path", systemImage: "star")
-                    }
-                    .disabled(viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix })
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -128,8 +115,13 @@ struct ContentView: View {
                         Button {
                             Task { await viewModel.goTo(prefix: favorite.prefix) }
                         } label: {
-                            Label(favorite.name, systemImage: "folder")
+                            LocationSidebarRow(
+                                title: favorite.name,
+                                subtitle: favorite.prefix.isEmpty ? "/" : "/" + favorite.prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                                systemImage: "folder"
+                            )
                         }
+                        .buttonStyle(.plain)
                         .contextMenu {
                             Button("Remove from Favorites", role: .destructive) {
                                 viewModel.removeFavorite(favorite)
@@ -142,7 +134,7 @@ struct ContentView: View {
             if !viewModel.downloadJobs.isEmpty {
                 Section("Transfers") {
                     ForEach(viewModel.downloadJobs) { job in
-                        DownloadJobRow(job: job)
+                        TransferSidebarRow(job: job)
                             .contextMenu {
                                 Button("Show in Finder") {
                                     viewModel.revealDownload(job)
@@ -154,7 +146,7 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("S3 Explorer")
+        .navigationTitle("Buckets")
     }
 
     private var browser: some View {
@@ -182,13 +174,15 @@ struct ContentView: View {
                 ProgressView(viewModel.statusText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.filteredEntries.isEmpty {
-                ContentUnavailableView(
-                    viewModel.searchText.isEmpty ? "No Objects" : "No Matches",
-                    systemImage: viewModel.searchText.isEmpty ? "tray" : "magnifyingglass",
-                    description: Text(viewModel.searchText.isEmpty ? "This path is empty." : "Try a different search.")
-                )
-                .overlay(alignment: .bottom) {
-                    if viewModel.searchText.isEmpty && viewModel.hasUsableConnection {
+                ContentUnavailableView {
+                    Label(
+                        viewModel.searchText.isEmpty ? "No Objects" : "No Matches",
+                        systemImage: viewModel.searchText.isEmpty ? "tray" : "magnifyingglass"
+                    )
+                } description: {
+                    Text(viewModel.searchText.isEmpty ? "Upload files to this path to get started." : "Try a different search.")
+                } actions: {
+                    if viewModel.searchText.isEmpty {
                         Button {
                             Task { await viewModel.uploadFiles() }
                         } label: {
@@ -196,7 +190,14 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(viewModel.isLoading)
-                        .padding(.bottom, 42)
+
+                        Button {
+                            Task { await viewModel.uploadFolder() }
+                        } label: {
+                            Label("Upload Folder", systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.isLoading)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -212,38 +213,32 @@ struct ContentView: View {
     }
 
     private var browserToolbar: some View {
-        HStack(spacing: 8) {
-            Button {
-                Task { await viewModel.goUp() }
-            } label: {
-                Label("Up", systemImage: "chevron.up")
-            }
-            .help("Go to parent folder")
-            .disabled(!viewModel.canGoUp || viewModel.isLoading)
+        HStack(spacing: 10) {
+            ControlGroup {
+                Button {
+                    Task { await viewModel.goUp() }
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .help("Go to parent folder")
+                .disabled(!viewModel.canGoUp || viewModel.isLoading)
 
-            Button {
-                Task { await viewModel.loadCurrentPrefix() }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+                Button {
+                    Task { await viewModel.loadCurrentPrefix() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("Refresh")
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
             }
-            .help("Refresh")
-            .keyboardShortcut("r", modifiers: .command)
-            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
-
-            Divider()
-                .frame(height: 22)
 
             BreadcrumbBar(items: viewModel.breadcrumbItems) { prefix in
                 Task { await viewModel.goTo(prefix: prefix) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Spacer()
-
-            SortMenu(
-                sortKey: viewModel.sortKey,
-                sortDirection: viewModel.sortDirection,
-                toggle: viewModel.toggleSort
-            )
 
             Menu {
                 Button {
@@ -263,38 +258,30 @@ struct ContentView: View {
             .help("Upload to current path")
             .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
 
-            if let selectedEntry = viewModel.selectedEntry {
-                Divider()
-                    .frame(height: 22)
-
-                SelectedObjectActionsMenu(
-                    entry: selectedEntry,
-                    open: { Task { await viewModel.open(selectedEntry) } },
-                    preview: { Task { previewURL = await preview(selectedEntry) } },
-                    download: { Task { await download(selectedEntry) } },
-                    share: { Task { await share(selectedEntry) } },
-                    copyKey: { viewModel.copySelectedKey() },
-                    delete: { Task { await delete(selectedEntry) } }
-                )
-            }
-
-            Button {
-                Task { await viewModel.downloadCurrentFolder() }
-            } label: {
-                Label("Download ZIP", systemImage: "archivebox")
-            }
-            .help("Download current path as ZIP")
+            BrowserOptionsMenu(
+                canAddFavorite: !viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix },
+                canUseConnection: viewModel.hasUsableConnection,
+                isLoading: viewModel.isLoading,
+                sortKey: viewModel.sortKey,
+                sortDirection: viewModel.sortDirection,
+                addFavorite: viewModel.addCurrentPathToFavorites,
+                editProfile: { editProfile(viewModel.profile) },
+                downloadCurrentFolder: { Task { await viewModel.downloadCurrentFolder() } },
+                toggleSort: viewModel.toggleSort
+            )
             .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
         }
         .buttonStyle(.bordered)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
     }
 
     private var objectTable: some View {
         ObjectTableView(
             entries: viewModel.filteredEntries,
             selection: $viewModel.selectedEntryID,
+            sortKey: viewModel.sortKey,
+            sortDirection: viewModel.sortDirection,
             onActivate: { entry in
                 Task { await activate(entry) }
             },
@@ -313,7 +300,8 @@ struct ContentView: View {
             },
             onDelete: { entry in
                 Task { await delete(entry) }
-            }
+            },
+            onSort: viewModel.toggleSort
         )
     }
 
@@ -348,24 +336,8 @@ struct ContentView: View {
     private var inspector: some View {
         if let entry = viewModel.selectedEntry {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Image(systemName: entry.systemImage)
-                            .font(.system(size: 42))
-                            .foregroundStyle(entry.isFolder ? .blue : .secondary)
-                            .frame(width: 56, height: 56)
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(entry.displayName)
-                                .font(.title3)
-                                .fontWeight(.semibold)
-                                .lineLimit(3)
-                            Text(entry.key)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 20) {
+                    InspectorHeader(entry: entry)
 
                     InspectorActions(
                         entry: entry,
@@ -386,45 +358,13 @@ struct ContentView: View {
                         openExternalPreview: { Task { previewURL = await preview(entry) } }
                     )
 
-                    Divider()
-
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                        GridRow {
-                            Text("Kind").foregroundStyle(.secondary)
-                            Text(entry.isFolder ? "Folder" : "Object")
-                        }
-                        if !entry.isFolder {
-                            GridRow {
-                                Text("Size").foregroundStyle(.secondary)
-                                Text(entry.size.byteCountText)
-                            }
-                        }
-                        if let lastModified = entry.lastModified {
-                            GridRow {
-                                Text("Modified").foregroundStyle(.secondary)
-                                Text(lastModified.listText)
-                            }
-                        }
-                        if let eTag = entry.eTag {
-                            GridRow {
-                                Text("ETag").foregroundStyle(.secondary)
-                                Text(eTag)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .font(.callout)
-
-                    Button {
+                    MetadataSection(entry: entry) {
                         viewModel.copySelectedKey()
-                    } label: {
-                        Label("Copy Key", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(.bordered)
 
                     Spacer(minLength: 0)
                 }
-                .padding(24)
+                .padding(22)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         } else {
@@ -492,13 +432,88 @@ struct ContentView: View {
     }
 }
 
+struct ProfileSidebarRow: View {
+    let profile: S3Profile
+    let isSelected: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: isSelected ? "externaldrive.fill" : "externaldrive")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .frame(width: 22)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.displayName)
+                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Not configured" : profile.connection.bucket)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+                    .imageScale(.small)
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+struct LocationSidebarRow: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.blue)
+                .frame(width: 22)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+struct SidebarActionRow: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        Label(title, systemImage: systemImage)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 2)
+    }
+}
+
 struct BreadcrumbBar: View {
     let items: [(title: String, prefix: String)]
     let action: (String) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     if index > 0 {
                         Image(systemName: "chevron.right")
@@ -510,31 +525,68 @@ struct BreadcrumbBar: View {
                         action(item.prefix)
                     }
                     .buttonStyle(.plain)
+                    .font(.callout.weight(index == items.count - 1 ? .semibold : .regular))
+                    .foregroundStyle(index == items.count - 1 ? .primary : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background {
+                        if index == items.count - 1 {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(.quaternary)
+                        }
+                    }
                     .lineLimit(1)
                 }
             }
+            .padding(.vertical, 1)
         }
     }
 }
 
-struct SortMenu: View {
+struct BrowserOptionsMenu: View {
+    let canAddFavorite: Bool
+    let canUseConnection: Bool
+    let isLoading: Bool
     let sortKey: S3EntrySort
     let sortDirection: SortDirection
-    let toggle: (S3EntrySort) -> Void
+    let addFavorite: () -> Void
+    let editProfile: () -> Void
+    let downloadCurrentFolder: () -> Void
+    let toggleSort: (S3EntrySort) -> Void
 
     var body: some View {
         Menu {
-            ForEach(S3EntrySort.allCases, id: \.self) { key in
-                Button {
-                    toggle(key)
-                } label: {
-                    Label(title(for: key), systemImage: image(for: key))
+            Menu {
+                ForEach(S3EntrySort.allCases, id: \.self) { key in
+                    Button {
+                        toggleSort(key)
+                    } label: {
+                        Label(title(for: key), systemImage: image(for: key))
+                    }
                 }
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+
+            Button(action: addFavorite) {
+                Label("Add Current Path to Favorites", systemImage: "star")
+            }
+            .disabled(!canAddFavorite || !canUseConnection || isLoading)
+
+            Button(action: downloadCurrentFolder) {
+                Label("Download Current Path as ZIP", systemImage: "archivebox")
+            }
+            .disabled(!canUseConnection || isLoading)
+
+            Divider()
+
+            Button(action: editProfile) {
+                Label("Edit Profile", systemImage: "slider.horizontal.3")
             }
         } label: {
-            Label("Sort", systemImage: sortDirection == .ascending ? "arrow.up.arrow.down" : "arrow.down.arrow.up")
+            Image(systemName: "ellipsis.circle")
         }
-        .help("Sort objects")
+        .help("More actions")
     }
 
     private func title(for key: S3EntrySort) -> String {
@@ -562,33 +614,35 @@ struct SortMenu: View {
     }
 }
 
-struct SelectedObjectActionsMenu: View {
+struct InspectorHeader: View {
     let entry: S3Entry
-    let open: () -> Void
-    let preview: () -> Void
-    let download: () -> Void
-    let share: () -> Void
-    let copyKey: () -> Void
-    let delete: () -> Void
 
     var body: some View {
-        Menu {
-            if entry.isFolder {
-                Button("Open", action: open)
-                Button("Download as ZIP", action: download)
-            } else {
-                Button("Preview", action: preview)
-                Button("Download", action: download)
-                Button("Share", action: share)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: entry.systemImage)
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(entry.isFolder ? .blue : .secondary)
+                    .frame(width: 44, height: 44)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.displayName)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(3)
+                    Text(entry.isFolder ? "Prefix" : entry.size.byteCountText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            Divider()
-            Button("Copy Key", action: copyKey)
-            Button("Delete", role: .destructive, action: delete)
-        } label: {
-            Label("Actions", systemImage: "ellipsis.circle")
+            Text(entry.key)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .lineLimit(3)
+                .truncationMode(.middle)
         }
-        .help("Actions for selected object")
     }
 }
 
@@ -602,29 +656,12 @@ struct InspectorActions: View {
     let delete: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                if entry.isFolder {
-                    Button(action: open) {
-                        Label("Open", systemImage: "folder")
-                    }
-                } else {
-                    Button(action: preview) {
-                        Label("Preview", systemImage: "eye")
-                    }
-                }
-
-                Button(action: download) {
-                    Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
-                }
-
-                if !entry.isFolder {
-                    Button(action: share) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                    }
-                }
+        VStack(alignment: .leading, spacing: 9) {
+            ViewThatFits(in: .horizontal) {
+                primaryActionsHorizontal
+                primaryActionsVertical
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
 
             Button(role: .destructive, action: delete) {
                 Label("Delete", systemImage: "trash")
@@ -632,6 +669,101 @@ struct InspectorActions: View {
             .buttonStyle(.bordered)
         }
         .disabled(isLoading)
+    }
+
+    private var primaryActionsHorizontal: some View {
+        HStack(spacing: 8) {
+            primaryActionButtons
+        }
+    }
+
+    private var primaryActionsVertical: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            primaryActionButtons
+        }
+    }
+
+    @ViewBuilder
+    private var primaryActionButtons: some View {
+            if entry.isFolder {
+                Button(action: open) {
+                    Label("Open", systemImage: "folder")
+                }
+            } else {
+                Button(action: preview) {
+                    Label("Quick Look", systemImage: "eye")
+                }
+            }
+
+            Button(action: download) {
+                Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
+            }
+
+            if !entry.isFolder {
+                Button(action: share) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+            }
+    }
+}
+
+struct MetadataSection: View {
+    let entry: S3Entry
+    let copyKey: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Details")
+                .font(.headline)
+
+            VStack(spacing: 0) {
+                MetadataRow(title: "Kind", value: entry.isFolder ? "Folder Prefix" : "Object")
+                if !entry.isFolder {
+                    Divider()
+                    MetadataRow(title: "Size", value: entry.size.byteCountText)
+                }
+                if let lastModified = entry.lastModified {
+                    Divider()
+                    MetadataRow(title: "Modified", value: lastModified.listText)
+                }
+                if let eTag = entry.eTag {
+                    Divider()
+                    MetadataRow(title: "ETag", value: eTag, selectable: true)
+                }
+            }
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Button(action: copyKey) {
+                Label("Copy Key", systemImage: "doc.on.doc")
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+}
+
+struct MetadataRow: View {
+    let title: String
+    let value: String
+    var selectable = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+
+            if selectable {
+                Text(value)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(value)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
 }
 
@@ -653,11 +785,6 @@ struct InlinePreviewPanel: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(!canCopy)
-
-                    Button(action: openExternalPreview) {
-                        Label("Open Preview", systemImage: "eye")
-                    }
-                    .buttonStyle(.bordered)
                 }
             }
 
@@ -705,13 +832,26 @@ struct InlinePreviewPanel: View {
                 placeholder("Preparing preview.", systemImage: "hourglass")
             }
         case .unsupported(let message):
-            placeholder(message, systemImage: "eye.slash")
+            placeholder(message, systemImage: "eye.slash") {
+                Button(action: openExternalPreview) {
+                    Label("Quick Look", systemImage: "eye")
+                }
+                .buttonStyle(.bordered)
+            }
         case .failed(let message):
             placeholder(message, systemImage: "exclamationmark.triangle")
         }
     }
 
     private func placeholder(_ message: String, systemImage: String) -> some View {
+        placeholder(message, systemImage: systemImage, action: EmptyView.init)
+    }
+
+    private func placeholder<Action: View>(
+        _ message: String,
+        systemImage: String,
+        @ViewBuilder action: () -> Action
+    ) -> some View {
         VStack(spacing: 8) {
             Image(systemName: systemImage)
                 .font(.system(size: 30))
@@ -721,6 +861,7 @@ struct InlinePreviewPanel: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
+            action()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -778,19 +919,27 @@ struct InlineQuickLookPreview: NSViewRepresentable {
     }
 }
 
-struct DownloadJobRow: View {
+struct TransferSidebarRow: View {
     let job: DownloadJob
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Label(job.title, systemImage: systemImage)
-                .lineLimit(1)
-            Text(job.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(color)
+                .frame(width: 22)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                Text(job.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
+        .padding(.vertical, 3)
     }
 
     private var systemImage: String {
@@ -801,6 +950,17 @@ struct DownloadJobRow: View {
             return "checkmark.circle"
         case .failed:
             return "exclamationmark.triangle"
+        }
+    }
+
+    private var color: Color {
+        switch job.status {
+        case .running:
+            return .accentColor
+        case .completed:
+            return .green
+        case .failed:
+            return .red
         }
     }
 }
