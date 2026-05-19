@@ -35,6 +35,8 @@ final class S3BrowserViewModel: ObservableObject {
     @Published var favorites: [S3FavoritePath] = []
     @Published var downloadJobs: [DownloadJob] = []
     @Published var inlinePreviewState: InlinePreviewState = .empty
+    @Published var hasLoadedCurrentPrefix = false
+    @Published var currentLoadFailed = false
 
     private var client: S3Client?
     private var backStack: [String] = []
@@ -168,7 +170,7 @@ final class S3BrowserViewModel: ObservableObject {
 
         if hasUsableConnection {
             client = S3Client(connection: profile.connection)
-            statusText = "Ready."
+            statusText = "Connecting to \(bucketName)"
         } else if profiles.isEmpty {
             statusText = "Create a connection profile to start browsing."
         } else {
@@ -181,6 +183,23 @@ final class S3BrowserViewModel: ObservableObject {
         let nextNumber = profiles.count + 1
         draft.name = nextNumber == 1 ? "Default" : "Profile \(nextNumber)"
         return draft
+    }
+
+    func connectSelectedProfileIfNeeded() async {
+        guard hasUsableConnection else {
+            client = nil
+            return
+        }
+
+        if client == nil {
+            client = S3Client(connection: profile.connection)
+        }
+
+        guard !hasLoadedCurrentPrefix, entries.isEmpty else {
+            return
+        }
+
+        await loadCurrentPrefix()
     }
 
     func saveProfileAndLoad(_ editedProfile: S3Profile) async {
@@ -257,10 +276,14 @@ final class S3BrowserViewModel: ObservableObject {
 
         isLoading = true
         errorMessage = nil
+        currentLoadFailed = false
         shareURL = nil
         inlinePreviewState = .empty
         statusText = "Loading \(breadcrumbText)"
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            hasLoadedCurrentPrefix = true
+        }
 
         do {
             entries = try await client.list(prefix: currentPrefix)
@@ -268,6 +291,7 @@ final class S3BrowserViewModel: ObservableObject {
             statusText = "\(entries.count) item\(entries.count == 1 ? "" : "s") in \(breadcrumbText)"
         } catch {
             errorMessage = error.localizedDescription
+            currentLoadFailed = true
             statusText = "Load failed."
         }
     }
@@ -871,6 +895,8 @@ final class S3BrowserViewModel: ObservableObject {
         searchText = ""
         downloadJobs = []
         inlinePreviewState = .empty
+        hasLoadedCurrentPrefix = false
+        currentLoadFailed = false
     }
 
     private func navigate(to prefix: String) async {

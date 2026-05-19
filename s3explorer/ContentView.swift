@@ -47,6 +47,8 @@ struct ContentView: View {
         .task {
             if !viewModel.hasProfiles {
                 createProfile()
+            } else {
+                await viewModel.connectSelectedProfileIfNeeded()
             }
         }
         .task(id: viewModel.selectedEntryID) {
@@ -158,7 +160,27 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if viewModel.isLoading && viewModel.entries.isEmpty {
+            } else if viewModel.currentLoadFailed && viewModel.entries.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn’t Load Bucket", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    Text("Check the selected profile or try connecting again.")
+                } actions: {
+                    Button {
+                        Task { await viewModel.loadCurrentPrefix() }
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.isLoading)
+
+                    Button("Edit Profile") {
+                        editProfile(viewModel.profile)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !viewModel.hasLoadedCurrentPrefix || (viewModel.isLoading && viewModel.entries.isEmpty) {
                 ProgressView(viewModel.statusText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.filteredEntries.isEmpty {
