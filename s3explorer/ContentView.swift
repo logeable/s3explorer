@@ -6,6 +6,7 @@
 //
 
 import AVKit
+import AppKit
 import QuickLook
 import QuickLookUI
 import SwiftUI
@@ -897,6 +898,8 @@ struct InlinePreviewPanel: View {
             if entryID == entry.id {
                 if entry.isInlineMediaPreview {
                     InlineMediaPreview(url: url)
+                } else if entry.isInlineTextPreview {
+                    InlineTextPreview(url: url)
                 } else {
                     InlineQuickLookPreview(url: url)
                 }
@@ -931,6 +934,74 @@ struct InlinePreviewPanel: View {
             action()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct InlineTextPreview: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 12, height: 10)
+        textView.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        textView.textColor = .labelColor
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        textView.autoresizingMask = [.width]
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        loadText(into: textView)
+
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard context.coordinator.url != url,
+              let textView = scrollView.documentView as? NSTextView else {
+            return
+        }
+
+        context.coordinator.url = url
+        loadText(into: textView)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(url: url)
+    }
+
+    private func loadText(into textView: NSTextView) {
+        do {
+            textView.string = try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            textView.string = "Unable to display text preview.\n\n\(error.localizedDescription)"
+        }
+    }
+
+    final class Coordinator {
+        var url: URL
+        weak var textView: NSTextView?
+
+        init(url: URL) {
+            self.url = url
+        }
     }
 }
 
