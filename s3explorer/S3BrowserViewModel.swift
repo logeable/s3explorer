@@ -32,7 +32,9 @@ final class S3BrowserViewModel: ObservableObject {
     @Published var searchText = ""
     @Published var sortKey: S3EntrySort = .name
     @Published var sortDirection: SortDirection = .ascending
+    @Published var listScope: S3ListScope = .currentPath
     @Published var favorites: [S3FavoritePath] = []
+    @Published var recentEntries: [S3Entry] = []
     @Published var downloadJobs: [DownloadJob] = []
     @Published var inlinePreviewState: InlinePreviewState = .empty
     @Published var hasLoadedCurrentPrefix = false
@@ -141,6 +143,8 @@ final class S3BrowserViewModel: ObservableObject {
                 comparison = leftDate == rightDate ? .orderedSame : (leftDate < rightDate ? .orderedAscending : .orderedDescending)
             case .type:
                 comparison = left.fileExtension.localizedStandardCompare(right.fileExtension)
+            case .storageClass:
+                comparison = left.storageClassText.localizedStandardCompare(right.storageClassText)
             }
 
             if comparison == .orderedSame {
@@ -286,7 +290,12 @@ final class S3BrowserViewModel: ObservableObject {
         }
 
         do {
-            entries = try await client.list(prefix: currentPrefix)
+            switch listScope {
+            case .currentPath:
+                entries = try await client.list(prefix: currentPrefix)
+            case .recursive:
+                entries = try await client.listRecursive(prefix: currentPrefix)
+            }
             selectedEntryID = nil
             statusText = "\(entries.count) item\(entries.count == 1 ? "" : "s") in \(breadcrumbText)"
         } catch {
@@ -298,6 +307,7 @@ final class S3BrowserViewModel: ObservableObject {
 
     func open(_ entry: S3Entry) async {
         selectedEntryID = entry.id
+        remember(entry)
         if entry.isFolder {
             await navigate(to: entry.key)
         }
@@ -349,6 +359,7 @@ final class S3BrowserViewModel: ObservableObject {
         guard let selectedEntry, !selectedEntry.isFolder, let client else {
             return nil
         }
+        remember(selectedEntry)
 
         isLoading = true
         errorMessage = nil
@@ -428,6 +439,7 @@ final class S3BrowserViewModel: ObservableObject {
         guard !entry.isFolder, let client else {
             return nil
         }
+        remember(entry)
 
         isLoading = true
         errorMessage = nil
@@ -450,6 +462,7 @@ final class S3BrowserViewModel: ObservableObject {
         guard let selectedEntry else {
             return
         }
+        remember(selectedEntry)
 
         if selectedEntry.isFolder {
             await downloadFolder(prefix: selectedEntry.key, defaultName: selectedEntry.displayName + ".zip")
@@ -489,12 +502,18 @@ final class S3BrowserViewModel: ObservableObject {
         }
 
         let candidates = sourceURLs.map {
-            UploadCandidate(sourceURL: $0, accessScopeURL: $0, key: objectKey(for: $0.lastPathComponent), displayName: $0.lastPathComponent)
+            UploadCandidate(
+                sourceURL: $0,
+                accessScopeURL: $0,
+                key: objectKey(for: $0.lastPathComponent),
+                displayName: $0.lastPathComponent,
+                size: fileSize(for: $0)
+            )
         }
 
         let existingKeys = Set(entries.filter { !$0.isFolder }.map(\.key))
-        let replacementCount = candidates.filter { existingKeys.contains($0.key) }.count
-        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount, destination: uploadDestinationText) else {
+        let replacementKeys = Set(candidates.map(\.key).filter { existingKeys.contains($0) })
+        guard UploadConfirmation.shouldContinue(candidates: candidates, replacementKeys: replacementKeys, destination: uploadDestinationText) else {
             statusText = "Upload cancelled."
             return
         }
@@ -528,17 +547,17 @@ final class S3BrowserViewModel: ObservableObject {
         }
 
         let folderPrefix = objectKey(for: folderURL.lastPathComponent) + "/"
-        let replacementCount: Int
+        let replacementKeys: Set<String>
         do {
             let existingKeys = Set(try await client.listRecursive(prefix: folderPrefix).map(\.key))
-            replacementCount = candidates.filter { existingKeys.contains($0.key) }.count
+            replacementKeys = Set(candidates.map(\.key).filter { existingKeys.contains($0) })
         } catch {
             errorMessage = error.localizedDescription
             statusText = "Could not check existing objects."
             return
         }
 
-        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount, destination: uploadDestinationText) else {
+        guard UploadConfirmation.shouldContinue(candidates: candidates, replacementKeys: replacementKeys, destination: uploadDestinationText) else {
             statusText = "Upload cancelled."
             return
         }
@@ -552,6 +571,22 @@ final class S3BrowserViewModel: ObservableObject {
         } else {
             sortKey = key
             sortDirection = .ascending
+        }
+    }
+
+    func setListScope(_ scope: S3ListScope) async {
+        guard listScope != scope else {
+            return
+        }
+        listScope = scope
+        await loadCurrentPrefix()
+    }
+
+    func openRecent(_ entry: S3Entry) async {
+        let prefix = entry.parentPrefix
+        await navigate(to: prefix)
+        if let match = entries.first(where: { $0.key == entry.key && $0.kind == entry.kind }) {
+            selectedEntryID = match.id
         }
     }
 
@@ -722,7 +757,7 @@ final class S3BrowserViewModel: ObservableObject {
         }
 
         isLoading = false
-        guard DeleteConfirmation.shouldDeleteFolder(entry, objectCount: keys.count) else {
+        guard DeleteConfirmation.shouldDeleteFolder(entry, keys: keys) else {
             statusText = "Delete cancelled."
             return
         }
@@ -761,7 +796,13 @@ final class S3BrowserViewModel: ObservableObject {
         do {
             for (index, candidate) in candidates.enumerated() {
                 statusText = "Uploading \(candidate.displayName)"
-                updateDownloadJob(jobID, detail: "\(index + 1)/\(candidates.count) \(candidate.key)", status: .running)
+                updateDownloadJob(
+                    jobID,
+                    detail: "\(index + 1)/\(candidates.count) \(candidate.key)",
+                    status: .running,
+                    completed: Int64(index),
+                    total: Int64(candidates.count)
+                )
 
                 let scoped = candidate.accessScopeURL.startAccessingSecurityScopedResource()
                 defer {
@@ -773,7 +814,13 @@ final class S3BrowserViewModel: ObservableObject {
                 try await client.uploadObject(from: candidate.sourceURL, key: candidate.key)
             }
 
-            updateDownloadJob(jobID, detail: uploadDestinationText, status: .completed)
+            updateDownloadJob(
+                jobID,
+                detail: uploadDestinationText,
+                status: .completed,
+                completed: Int64(candidates.count),
+                total: Int64(candidates.count)
+            )
             isLoading = false
             await loadCurrentPrefix()
             if let lastKey = candidates.last?.key,
@@ -823,10 +870,23 @@ final class S3BrowserViewModel: ObservableObject {
             }
 
             let uploadPath = rootName + "/" + relativePath
-            candidates.append(UploadCandidate(sourceURL: fileURL, accessScopeURL: folderURL, key: objectKey(for: uploadPath), displayName: uploadPath))
+            candidates.append(
+                UploadCandidate(
+                    sourceURL: fileURL,
+                    accessScopeURL: folderURL,
+                    key: objectKey(for: uploadPath),
+                    displayName: uploadPath,
+                    size: fileSize(for: fileURL)
+                )
+            )
         }
 
         return candidates.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    private func fileSize(for url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(values?.fileSize ?? 0)
     }
 
     private func objectKey(for relativePath: String) -> String {
@@ -862,13 +922,29 @@ final class S3BrowserViewModel: ObservableObject {
         return job.id
     }
 
-    private func updateDownloadJob(_ id: DownloadJob.ID, detail: String, status: DownloadJobStatus) {
+    private func updateDownloadJob(
+        _ id: DownloadJob.ID,
+        detail: String,
+        status: DownloadJobStatus,
+        completed: Int64? = nil,
+        total: Int64? = nil,
+        speedText: String? = nil,
+        remainingText: String? = nil
+    ) {
         guard let index = downloadJobs.firstIndex(where: { $0.id == id }) else {
             return
         }
 
         downloadJobs[index].detail = detail
         downloadJobs[index].status = status
+        if let completed {
+            downloadJobs[index].completedUnitCount = completed
+        }
+        if let total {
+            downloadJobs[index].totalUnitCount = total
+        }
+        downloadJobs[index].speedText = speedText
+        downloadJobs[index].remainingText = remainingText
     }
 
     private func saveProfile() {
@@ -897,6 +973,19 @@ final class S3BrowserViewModel: ObservableObject {
         inlinePreviewState = .empty
         hasLoadedCurrentPrefix = false
         currentLoadFailed = false
+        listScope = .currentPath
+    }
+
+    private func remember(_ entry: S3Entry) {
+        guard !entry.isFolder else {
+            return
+        }
+
+        recentEntries.removeAll { $0.id == entry.id }
+        recentEntries.insert(entry, at: 0)
+        if recentEntries.count > 5 {
+            recentEntries.removeLast(recentEntries.count - 5)
+        }
     }
 
     private func navigate(to prefix: String) async {
@@ -1030,18 +1119,18 @@ enum OpenPanel {
     }
 }
 
-enum UploadConfirmation {
+private enum UploadConfirmation {
     @MainActor
-    static func shouldContinueReplacing(count: Int, destination: String) -> Bool {
-        guard count > 0 else {
-            return true
-        }
-
+    static func shouldContinue(candidates: [UploadCandidate], replacementKeys: Set<String>, destination: String) -> Bool {
         let alert = NSAlert()
-        alert.messageText = count == 1 ? "Replace existing object?" : "Replace \(count) existing objects?"
-        alert.informativeText = "The upload destination is \(destination). Continuing will overwrite object\(count == 1 ? "" : "s") with the same key. This cannot be undone from S3 Explorer."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Replace")
+        let replacementCount = replacementKeys.count
+        alert.messageText = replacementCount > 0
+            ? (replacementCount == 1 ? "Upload and replace 1 object?" : "Upload and replace \(replacementCount) objects?")
+            : (candidates.count == 1 ? "Upload 1 file?" : "Upload \(candidates.count) files?")
+        alert.informativeText = "Target: \(destination)\nS3 stores objects, not empty folders. Only files will be uploaded."
+        alert.alertStyle = replacementCount > 0 ? .warning : .informational
+        alert.accessoryView = ConfirmationAccessoryView.makeUploadPreview(candidates: candidates, replacementKeys: replacementKeys)
+        alert.addButton(withTitle: replacementCount > 0 ? "Upload and Replace" : "Upload")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -1052,22 +1141,61 @@ enum DeleteConfirmation {
     static func shouldDeleteObject(_ entry: S3Entry) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Delete \(entry.displayName)?"
-        alert.informativeText = "This permanently deletes one S3 object. Key:\n\(entry.key)"
+        alert.informativeText = "This permanently deletes one S3 object."
         alert.alertStyle = .warning
+        alert.accessoryView = ConfirmationAccessoryView.makeKeyPreview(title: "Object key", keys: [entry.key])
         alert.addButton(withTitle: "Delete Object")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     @MainActor
-    static func shouldDeleteFolder(_ entry: S3Entry, objectCount: Int) -> Bool {
+    static func shouldDeleteFolder(_ entry: S3Entry, keys: [String]) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Delete \(entry.displayName)?"
-        alert.informativeText = "This is a prefix, not a real folder. S3 Explorer will permanently delete \(objectCount) object\(objectCount == 1 ? "" : "s") whose key starts with:\n\(entry.key)"
+        alert.informativeText = "This is a prefix, not a real folder. S3 Explorer will permanently delete \(keys.count) object\(keys.count == 1 ? "" : "s") whose key starts with \(entry.key)."
         alert.alertStyle = .critical
-        alert.addButton(withTitle: "Delete Objects")
+        alert.accessoryView = ConfirmationAccessoryView.makeKeyPreview(title: "Objects to delete", keys: keys)
+        alert.addButton(withTitle: keys.count == 1 ? "Delete Object" : "Delete \(keys.count) Objects")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+private enum ConfirmationAccessoryView {
+    static func makeUploadPreview(candidates: [UploadCandidate], replacementKeys: Set<String>) -> NSView {
+        let rows = candidates.prefix(12).map { candidate -> String in
+            let status = replacementKeys.contains(candidate.key) ? "Replace" : "Upload"
+            return "\(candidate.displayName)\n  -> \(candidate.key)\n  \(candidate.size.byteCountText) · \(status)"
+        }
+
+        let overflow = candidates.count > rows.count ? "\n\n... \(candidates.count - rows.count) more file\(candidates.count - rows.count == 1 ? "" : "s")" : ""
+        return makePreviewView(text: rows.joined(separator: "\n\n") + overflow)
+    }
+
+    static func makeKeyPreview(title: String, keys: [String]) -> NSView {
+        let visibleKeys = keys.prefix(18).joined(separator: "\n")
+        let overflow = keys.count > 18 ? "\n... \(keys.count - 18) more object\(keys.count - 18 == 1 ? "" : "s")" : ""
+        return makePreviewView(text: "\(title):\n\(visibleKeys)\(overflow)")
+    }
+
+    private static func makePreviewView(text: String) -> NSView {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 190))
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+
+        let textView = NSTextView(frame: scrollView.bounds)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = true
+        textView.backgroundColor = .controlBackgroundColor
+        textView.textColor = .secondaryLabelColor
+        textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        textView.textContainerInset = NSSize(width: 10, height: 8)
+        textView.string = text
+
+        scrollView.documentView = textView
+        return scrollView
     }
 }
 
@@ -1076,6 +1204,7 @@ private struct UploadCandidate {
     let accessScopeURL: URL
     let key: String
     let displayName: String
+    let size: Int64
 }
 
 private enum InlinePreviewCopier {

@@ -62,40 +62,22 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List {
-            Section("Profiles") {
-                if viewModel.profiles.isEmpty {
-                    Button {
-                        createProfile()
-                    } label: {
-                        SidebarActionRow(title: "New Profile", systemImage: "plus.circle")
-                    }
-                } else {
-                    ForEach(viewModel.profiles) { profile in
-                        Button {
-                            Task { await viewModel.selectProfile(profile) }
-                        } label: {
-                            ProfileSidebarRow(profile: profile, isSelected: profile.id == viewModel.profile.id)
+            Section {
+                ProfileSelectorCard(
+                    profile: viewModel.profile,
+                    profiles: viewModel.profiles,
+                    isConnected: viewModel.hasLoadedCurrentPrefix && !viewModel.currentLoadFailed,
+                    select: { profile in Task { await viewModel.selectProfile(profile) } },
+                    edit: { editProfile(viewModel.profile) },
+                    delete: {
+                        let profile = viewModel.profile
+                        guard ProfileDeletionConfirmation.shouldDelete(profile) else {
+                            return
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("Edit Profile") {
-                                editProfile(profile)
-                            }
-                            Button("Delete Profile", role: .destructive) {
-                                guard ProfileDeletionConfirmation.shouldDelete(profile) else {
-                                    return
-                                }
-                                Task { await viewModel.deleteProfile(profile) }
-                            }
-                        }
-                    }
-                }
-
-                Button {
-                    createProfile()
-                } label: {
-                    SidebarActionRow(title: "Add Profile", systemImage: "plus.circle")
-                }
+                        Task { await viewModel.deleteProfile(profile) }
+                    },
+                    add: createProfile
+                )
             }
 
             if viewModel.hasUsableConnection {
@@ -134,9 +116,27 @@ struct ContentView: View {
                     }
                 }
             }
+
+            if !viewModel.recentEntries.isEmpty {
+                Section("Recent") {
+                    ForEach(viewModel.recentEntries) { entry in
+                        Button {
+                            Task { await viewModel.openRecent(entry) }
+                        } label: {
+                            LocationSidebarRow(
+                                title: entry.displayName,
+                                subtitle: entry.parentPrefix.isEmpty ? "/" : "/" + entry.parentPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                                systemImage: entry.systemImage,
+                                tint: .secondary
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
         .listStyle(.sidebar)
-        .navigationTitle("Buckets")
+        .navigationTitle("")
     }
 
     private var browser: some View {
@@ -235,7 +235,6 @@ struct ContentView: View {
             statusBar
         }
         .navigationTitle(viewModel.breadcrumbText)
-        .searchable(text: $viewModel.searchText, placement: .toolbar, prompt: "Search current path")
     }
 
     private var browserToolbar: some View {
@@ -282,7 +281,31 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search objects", text: $viewModel.searchText)
+                    .textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(width: 180)
+            .background(.background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(.quaternary)
+            }
+
+            Picker("List Scope", selection: Binding(
+                get: { viewModel.listScope },
+                set: { scope in Task { await viewModel.setListScope(scope) } }
+            )) {
+                Text("Current Path").tag(S3ListScope.currentPath)
+                Text("Recursive").tag(S3ListScope.recursive)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 168)
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
 
             Menu {
                 Button {
@@ -301,6 +324,7 @@ struct ContentView: View {
             }
             .help("Upload to current path")
             .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+            .buttonStyle(.borderedProminent)
 
             BrowserOptionsMenu(
                 canAddFavorite: !viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix },
@@ -489,38 +513,72 @@ struct ContentView: View {
     }
 }
 
-struct ProfileSidebarRow: View {
+struct ProfileSelectorCard: View {
     let profile: S3Profile
-    let isSelected: Bool
+    let profiles: [S3Profile]
+    let isConnected: Bool
+    let select: (S3Profile) -> Void
+    let edit: () -> Void
+    let delete: () -> Void
+    let add: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: isSelected ? "externaldrive.fill" : "externaldrive")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                .frame(width: 22)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(profile.displayName)
-                    .font(.callout.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Not configured" : profile.connection.bucket)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        Menu {
+            ForEach(profiles) { profile in
+                Button {
+                    select(profile)
+                } label: {
+                    Label(profile.displayName, systemImage: profile.id == self.profile.id ? "checkmark" : "externaldrive")
+                }
             }
 
-            Spacer(minLength: 6)
+            Divider()
 
-            if isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color.accentColor)
-                    .imageScale(.small)
+            Button(action: edit) {
+                Label("Edit Current Profile", systemImage: "slider.horizontal.3")
+            }
+
+            if profiles.count > 1 {
+                Button(role: .destructive, action: delete) {
+                    Label("Delete Current Profile", systemImage: "trash")
+                }
+            }
+
+            Button(action: add) {
+                Label("Add Profile", systemImage: "plus")
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(isConnected ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.displayName)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Not configured" : profile.connection.bucket)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(.background, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(.quaternary)
             }
         }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
     }
 }
 
@@ -528,12 +586,13 @@ struct LocationSidebarRow: View {
     let title: String
     let subtitle: String
     let systemImage: String
+    var tint: Color = .blue
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: systemImage)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.blue)
+                .foregroundStyle(tint)
                 .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -657,6 +716,8 @@ struct BrowserOptionsMenu: View {
             title = "Modified"
         case .type:
             title = "Type"
+        case .storageClass:
+            title = "Storage Class"
         }
 
         guard key == sortKey else {
@@ -675,29 +736,32 @@ struct InspectorHeader: View {
     let entry: S3Entry
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Image(systemName: entry.systemImage)
-                .font(.system(size: 25, weight: .medium))
+                .font(.system(size: 42, weight: .regular))
                 .foregroundStyle(entry.isFolder ? .blue : .secondary)
-                .frame(width: 46, height: 46)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(maxWidth: .infinity)
+                .frame(height: 54)
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text(entry.displayName)
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(3)
+            Text(entry.displayName)
+                .font(.headline)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            VStack(spacing: 3) {
+                Text(entry.parentPrefix.isEmpty ? "/" : "/" + entry.parentPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+                    .lineLimit(1)
                     .truncationMode(.middle)
 
-                HStack(spacing: 6) {
-                    Text(entry.isFolder ? "Folder Prefix" : "Object")
-                    if !entry.isFolder {
-                        Text("·")
-                        Text(entry.size.byteCountText)
-                    }
+                if !entry.isFolder {
+                    Text("\(entry.size.byteCountText)  ·  \(entry.lastModified?.listText ?? "No modified date")")
+                        .lineLimit(1)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 }
@@ -712,48 +776,55 @@ struct InspectorActions: View {
     let delete: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                primaryAction
-                primaryActionCompact
-            }
-            .buttonStyle(.borderedProminent)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                InspectorActionButton(
+                    title: entry.isFolder ? "Open" : "Quick Look",
+                    systemImage: entry.isFolder ? "folder" : "eye",
+                    action: entry.isFolder ? open : preview
+                )
 
-            Button(action: download) {
-                Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
+                InspectorActionButton(
+                    title: entry.isFolder ? "Download ZIP" : "Download",
+                    systemImage: "square.and.arrow.down",
+                    action: download
+                )
+
+                if !entry.isFolder {
+                    InspectorActionButton(title: "Share", systemImage: "square.and.arrow.up", action: share)
+                }
+            }
+
+            Button(role: .destructive, action: delete) {
+                Label("Delete", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
-
-            if !entry.isFolder {
-                Button(action: share) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.bordered)
-            }
-
-            Menu {
-                Button(role: .destructive, action: delete) {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .disabled(isLoading)
     }
+}
 
-    private var primaryAction: some View {
-        Button(action: entry.isFolder ? open : preview) {
-            Label(entry.isFolder ? "Open" : "Quick Look", systemImage: entry.isFolder ? "folder" : "eye")
-        }
-    }
+struct InspectorActionButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
 
-    private var primaryActionCompact: some View {
-        Button(action: entry.isFolder ? open : preview) {
-            Image(systemName: entry.isFolder ? "folder" : "eye")
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .medium))
+                Text(title)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
         }
-        .help(entry.isFolder ? "Open" : "Quick Look")
+        .buttonStyle(.bordered)
     }
 }
 
@@ -793,7 +864,11 @@ struct MetadataSection: View {
 
             if !entry.isFolder {
                 Divider()
+                MetadataRow(title: "Content Type", value: entry.contentTypeText)
+                Divider()
                 MetadataRow(title: "Size", value: entry.size.byteCountText)
+                Divider()
+                MetadataRow(title: "Storage", value: entry.storageClassText)
             }
 
             if let lastModified = entry.lastModified {
@@ -1199,6 +1274,17 @@ struct TransferTrayRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+
+                if job.status == .running, let fraction = job.fractionCompleted {
+                    HStack(spacing: 8) {
+                        ProgressView(value: fraction)
+                            .frame(width: 150)
+
+                        Text(progressText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Spacer()
@@ -1210,13 +1296,23 @@ struct TransferTrayRow: View {
 
             HStack(spacing: 8) {
                 if canReveal {
-                    Button("Show in Finder", action: reveal)
+                    Button {
+                        reveal()
+                    } label: {
+                        Image(systemName: "folder")
+                    }
                         .buttonStyle(.borderless)
+                        .help("Show in Finder")
                 }
 
                 if job.status == .failed {
-                    Button("Copy Error", action: copyDetail)
+                    Button {
+                        copyDetail()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
                         .buttonStyle(.borderless)
+                        .help("Copy error")
                 }
 
                 if job.status != .running {
@@ -1279,6 +1375,9 @@ struct TransferTrayRow: View {
     private var statusText: String {
         switch job.status {
         case .running:
+            if let fraction = job.fractionCompleted {
+                return fraction.formatted(.percent.precision(.fractionLength(0)))
+            }
             return job.direction == .upload ? "Uploading" : "Downloading"
         case .completed:
             return "Done"
@@ -1297,6 +1396,13 @@ struct TransferTrayRow: View {
             return .red
         }
     }
+
+    private var progressText: String {
+        guard job.totalUnitCount > 0 else {
+            return ""
+        }
+        return "\(job.completedUnitCount)/\(job.totalUnitCount)"
+    }
 }
 
 struct ConnectionProfileEditor: View {
@@ -1304,18 +1410,30 @@ struct ConnectionProfileEditor: View {
     @Binding var profile: S3Profile
     let onConnect: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var testState: ProfileConnectionTestState = .idle
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.title2.weight(.semibold))
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.title2.weight(.semibold))
 
-                Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Configure a bucket connection." : profile.connection.bucket)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Configure a bucket connection." : profile.connection.bucket)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer()
+
+                Label(testState.title, systemImage: testState.systemImage)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(testState.tint)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(testState.tint.opacity(0.12)))
             }
 
             Form {
@@ -1343,27 +1461,110 @@ struct ConnectionProfileEditor: View {
             }
             .formStyle(.grouped)
 
-            HStack {
-                Label("Secrets are stored with this profile on this Mac.", systemImage: "lock")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .labelStyle(.titleAndIcon)
-
-                Spacer()
-
-                Button("Cancel") {
-                    dismiss()
+            VStack(alignment: .leading, spacing: 10) {
+                if let message = testState.message {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(testState.tint)
+                        .lineLimit(2)
                 }
 
-                Button("Save") {
-                    onConnect()
+                HStack {
+                    Label("Secrets are stored with this profile on this Mac.", systemImage: "lock")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .labelStyle(.titleAndIcon)
+
+                    Spacer()
+
+                    Button("Test Connection...") {
+                        Task { await testConnection() }
+                    }
+                    .disabled(!profile.connection.isUsable || testState.isTesting)
+
+                    Button("Cancel") {
+                        dismiss()
+                    }
+
+                    Button("Save") {
+                        onConnect()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!profile.connection.isUsable || testState.isTesting)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!profile.connection.isUsable)
             }
         }
         .padding(24)
-        .frame(width: 540, height: 610)
+        .frame(width: 560, height: 650)
+    }
+
+    private func testConnection() async {
+        testState = .testing
+        do {
+            _ = try await S3Client(connection: profile.connection).list(prefix: "")
+            testState = .success("Connected to \(profile.connection.bucket).")
+        } catch {
+            testState = .failed(error.localizedDescription)
+        }
+    }
+}
+
+private enum ProfileConnectionTestState: Equatable {
+    case idle
+    case testing
+    case success(String)
+    case failed(String)
+
+    var title: String {
+        switch self {
+        case .idle:
+            return "Not Tested"
+        case .testing:
+            return "Testing"
+        case .success:
+            return "Connected"
+        case .failed:
+            return "Failed"
+        }
+    }
+
+    var message: String? {
+        switch self {
+        case .idle, .testing:
+            return nil
+        case .success(let message), .failed(let message):
+            return message
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .idle:
+            return "circle"
+        case .testing:
+            return "arrow.triangle.2.circlepath"
+        case .success:
+            return "checkmark.circle.fill"
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .idle:
+            return .secondary
+        case .testing:
+            return .accentColor
+        case .success:
+            return .green
+        case .failed:
+            return .red
+        }
+    }
+
+    var isTesting: Bool {
+        self == .testing
     }
 }
 

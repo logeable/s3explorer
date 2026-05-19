@@ -52,6 +52,7 @@ struct ObjectTableView: NSViewRepresentable {
         addColumn(to: tableView, id: .size, title: "Size", width: 110, minWidth: 90, maxWidth: 140)
         addColumn(to: tableView, id: .modified, title: "Modified", width: 160, minWidth: 140, maxWidth: 190)
         addColumn(to: tableView, id: .type, title: "Type", width: 100, minWidth: 80, maxWidth: 130)
+        addColumn(to: tableView, id: .storageClass, title: "Storage Class", width: 130, minWidth: 110, maxWidth: 160)
 
         scrollView.documentView = tableView
         return scrollView
@@ -69,7 +70,8 @@ struct ObjectTableView: NSViewRepresentable {
                 entry.displayName,
                 String(entry.size),
                 entry.lastModified?.timeIntervalSince1970.description ?? "",
-                entry.eTag ?? ""
+                entry.eTag ?? "",
+                entry.storageClassText
             ].joined(separator: "|")
         }
         if context.coordinator.renderedRowSignatures != rowSignatures {
@@ -140,6 +142,8 @@ struct ObjectTableView: NSViewRepresentable {
                 return textCell(entry.lastModified?.listText ?? "-")
             case .type:
                 return textCell(entry.isFolder ? "Folder" : (entry.fileExtension.isEmpty ? "Object" : entry.fileExtension.uppercased()))
+            case .storageClass:
+                return textCell(entry.storageClassText)
             }
         }
 
@@ -403,6 +407,7 @@ private enum ColumnID: String {
     case size
     case modified
     case type
+    case storageClass
 
     init?(_ identifier: NSUserInterfaceItemIdentifier) {
         self.init(rawValue: identifier.rawValue)
@@ -422,6 +427,8 @@ private enum ColumnID: String {
             return .modified
         case .type:
             return .type
+        case .storageClass:
+            return .storageClass
         }
     }
 }

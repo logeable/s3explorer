@@ -67,7 +67,7 @@ final class S3ListXMLParser: NSObject, XMLParserDelegate {
 
         if currentObject != nil {
             switch elementName {
-            case "Key", "LastModified", "ETag", "Size":
+            case "Key", "LastModified", "ETag", "Size", "StorageClass":
                 currentObject?[elementName] = value
             case "Contents":
                 appendObject()
@@ -108,6 +108,7 @@ final class S3ListXMLParser: NSObject, XMLParserDelegate {
             size: size,
             lastModified: lastModified,
             eTag: currentObject["ETag"]?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")),
+            storageClass: currentObject["StorageClass"]
         ))
     }
 
@@ -122,7 +123,8 @@ final class S3ListXMLParser: NSObject, XMLParserDelegate {
             kind: .folder,
             size: 0,
             lastModified: nil,
-            eTag: nil
+            eTag: nil,
+            storageClass: nil
         ))
     }
 

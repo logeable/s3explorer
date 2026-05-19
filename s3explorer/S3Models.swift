@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import UniformTypeIdentifiers
 
 struct S3Connection: Codable, Equatable {
     var endpoint: String = "https://s3.amazonaws.com"
@@ -65,11 +66,17 @@ enum S3EntrySort: String, CaseIterable {
     case size
     case modified
     case type
+    case storageClass
 }
 
 enum SortDirection {
     case ascending
     case descending
+}
+
+enum S3ListScope: Hashable {
+    case currentPath
+    case recursive
 }
 
 enum DownloadJobStatus: String, Codable {
@@ -91,6 +98,17 @@ struct DownloadJob: Identifiable, Codable, Hashable {
     var direction: TransferDirection = .download
     var destinationPath: String?
     var createdAt = Date()
+    var completedUnitCount: Int64 = 0
+    var totalUnitCount: Int64 = 0
+    var speedText: String?
+    var remainingText: String?
+
+    var fractionCompleted: Double? {
+        guard totalUnitCount > 0 else {
+            return nil
+        }
+        return min(1, max(0, Double(completedUnitCount) / Double(totalUnitCount)))
+    }
 }
 
 struct S3Entry: Identifiable, Hashable {
@@ -100,6 +118,7 @@ struct S3Entry: Identifiable, Hashable {
     let size: Int64
     let lastModified: Date?
     let eTag: String?
+    let storageClass: String?
 
     var id: String { "\(kind.rawValue):\(key)" }
 
@@ -113,6 +132,36 @@ struct S3Entry: Identifiable, Hashable {
 
     var fileExtension: String {
         URL(fileURLWithPath: name).pathExtension.lowercased()
+    }
+
+    var parentPrefix: String {
+        let trimmed = key.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let parts = trimmed.split(separator: "/").dropLast()
+        guard !parts.isEmpty else {
+            return ""
+        }
+        return parts.joined(separator: "/") + "/"
+    }
+
+    var storageClassText: String {
+        guard !isFolder else {
+            return "-"
+        }
+
+        let value = storageClass?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value?.isEmpty == false ? value! : "STANDARD"
+    }
+
+    var contentTypeText: String {
+        guard !isFolder else {
+            return "Prefix"
+        }
+
+        if let type = UTType(filenameExtension: fileExtension),
+           let mimeType = type.preferredMIMEType {
+            return mimeType
+        }
+        return "application/octet-stream"
     }
 
     var supportsInlinePreview: Bool {
