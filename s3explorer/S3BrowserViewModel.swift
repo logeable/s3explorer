@@ -37,6 +37,8 @@ final class S3BrowserViewModel: ObservableObject {
     @Published var inlinePreviewState: InlinePreviewState = .empty
 
     private var client: S3Client?
+    private var backStack: [String] = []
+    private var forwardStack: [String] = []
     private let profilesStorageKey = "s3explorer.profiles"
     private let selectedProfileStorageKey = "s3explorer.selectedProfileID"
     private let profileStorageKey = "s3explorer.profile"
@@ -71,6 +73,26 @@ final class S3BrowserViewModel: ObservableObject {
 
     var canGoUp: Bool {
         !currentPrefix.isEmpty
+    }
+
+    var canGoBack: Bool {
+        !backStack.isEmpty
+    }
+
+    var canGoForward: Bool {
+        !forwardStack.isEmpty
+    }
+
+    var runningTransferCount: Int {
+        downloadJobs.filter { $0.status == .running }.count
+    }
+
+    var failedTransferCount: Int {
+        downloadJobs.filter { $0.status == .failed }.count
+    }
+
+    var hasFinishedTransfers: Bool {
+        downloadJobs.contains { $0.status != .running }
     }
 
     var breadcrumbText: String {
@@ -253,8 +275,7 @@ final class S3BrowserViewModel: ObservableObject {
     func open(_ entry: S3Entry) async {
         selectedEntryID = entry.id
         if entry.isFolder {
-            currentPrefix = entry.key
-            await loadCurrentPrefix()
+            await navigate(to: entry.key)
         }
     }
 
@@ -266,8 +287,7 @@ final class S3BrowserViewModel: ObservableObject {
     }
 
     func goTo(prefix: String) async {
-        currentPrefix = prefix
-        await loadCurrentPrefix()
+        await navigate(to: prefix)
     }
 
     func goUp() async {
@@ -277,7 +297,27 @@ final class S3BrowserViewModel: ObservableObject {
 
         let trimmed = currentPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let parent = trimmed.split(separator: "/").dropLast().joined(separator: "/")
-        currentPrefix = parent.isEmpty ? "" : parent + "/"
+        await navigate(to: parent.isEmpty ? "" : parent + "/")
+    }
+
+    func goBack() async {
+        guard let previousPrefix = backStack.popLast() else {
+            return
+        }
+
+        forwardStack.append(currentPrefix)
+        currentPrefix = previousPrefix
+        await loadCurrentPrefix()
+    }
+
+    func goForward() async {
+        guard let nextPrefix = forwardStack.popLast() else {
+            return
+        }
+
+        backStack.append(currentPrefix)
+        trimNavigationHistory()
+        currentPrefix = nextPrefix
         await loadCurrentPrefix()
     }
 
@@ -419,7 +459,7 @@ final class S3BrowserViewModel: ObservableObject {
             return
         }
 
-        let sourceURLs = OpenPanel.chooseFiles()
+        let sourceURLs = OpenPanel.chooseFiles(destination: uploadDestinationText)
         guard !sourceURLs.isEmpty else {
             return
         }
@@ -430,7 +470,7 @@ final class S3BrowserViewModel: ObservableObject {
 
         let existingKeys = Set(entries.filter { !$0.isFolder }.map(\.key))
         let replacementCount = candidates.filter { existingKeys.contains($0.key) }.count
-        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount) else {
+        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount, destination: uploadDestinationText) else {
             statusText = "Upload cancelled."
             return
         }
@@ -443,7 +483,7 @@ final class S3BrowserViewModel: ObservableObject {
             return
         }
 
-        guard let folderURL = OpenPanel.chooseFolder() else {
+        guard let folderURL = OpenPanel.chooseFolder(destination: uploadDestinationText) else {
             return
         }
 
@@ -474,7 +514,7 @@ final class S3BrowserViewModel: ObservableObject {
             return
         }
 
-        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount) else {
+        guard UploadConfirmation.shouldContinueReplacing(count: replacementCount, destination: uploadDestinationText) else {
             statusText = "Upload cancelled."
             return
         }
@@ -520,6 +560,10 @@ final class S3BrowserViewModel: ObservableObject {
     }
 
     func revealDownload(_ job: DownloadJob) {
+        guard canRevealDownload(job) else {
+            return
+        }
+
         guard let destinationPath = job.destinationPath else {
             return
         }
@@ -532,12 +576,33 @@ final class S3BrowserViewModel: ObservableObject {
         }
     }
 
+    func canRevealDownload(_ job: DownloadJob) -> Bool {
+        job.direction == .download && job.destinationPath != nil
+    }
+
+    func removeTransfer(_ job: DownloadJob) {
+        downloadJobs.removeAll { $0.id == job.id }
+    }
+
+    func clearFinishedTransfers() {
+        downloadJobs.removeAll { $0.status != .running }
+    }
+
+    func copyTransferDetail(_ job: DownloadJob) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("\(job.title)\n\(job.detail)", forType: .string)
+        statusText = "Copied transfer detail."
+    }
+
     private func downloadObject(entry: S3Entry) async {
         guard let client else {
             return
         }
 
-        guard let destinationURL = SavePanel.chooseDestination(defaultName: entry.name) else {
+        guard let destinationURL = SavePanel.chooseDestination(
+            defaultName: entry.name,
+            message: "Choose where to save \(entry.displayName)."
+        ) else {
             return
         }
 
@@ -564,7 +629,10 @@ final class S3BrowserViewModel: ObservableObject {
             return
         }
 
-        guard let destinationURL = SavePanel.chooseDestination(defaultName: defaultName) else {
+        guard let destinationURL = SavePanel.chooseDestination(
+            defaultName: defaultName,
+            message: prefix.isEmpty ? "Choose where to save a ZIP of the bucket root." : "Choose where to save a ZIP of this path."
+        ) else {
             return
         }
 
@@ -795,12 +863,34 @@ final class S3BrowserViewModel: ObservableObject {
 
     private func resetBrowserState() {
         currentPrefix = ""
+        backStack = []
+        forwardStack = []
         entries = []
         selectedEntryID = nil
         shareURL = nil
         searchText = ""
         downloadJobs = []
         inlinePreviewState = .empty
+    }
+
+    private func navigate(to prefix: String) async {
+        guard prefix != currentPrefix else {
+            await loadCurrentPrefix()
+            return
+        }
+
+        backStack.append(currentPrefix)
+        trimNavigationHistory()
+        forwardStack = []
+        currentPrefix = prefix
+        await loadCurrentPrefix()
+    }
+
+    private func trimNavigationHistory() {
+        let limit = 50
+        if backStack.count > limit {
+            backStack.removeFirst(backStack.count - limit)
+        }
     }
 
     private func upsertCurrentProfile() {
@@ -878,49 +968,52 @@ final class S3BrowserViewModel: ObservableObject {
 
 enum SavePanel {
     @MainActor
-    static func chooseDestination(defaultName: String) -> URL? {
+    static func chooseDestination(defaultName: String, message: String) -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = defaultName
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
+        panel.message = message
         return panel.runModal() == .OK ? panel.url : nil
     }
 }
 
 enum OpenPanel {
     @MainActor
-    static func chooseFiles() -> [URL] {
+    static func chooseFiles(destination: String) -> [URL] {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = true
+        panel.prompt = "Upload"
+        panel.message = "Files will be uploaded to \(destination). Existing objects with the same key will be replaced."
         return panel.runModal() == .OK ? panel.urls : []
     }
 
     @MainActor
-    static func chooseFolder() -> URL? {
+    static func chooseFolder(destination: String) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = true
         panel.prompt = "Upload"
-        panel.message = "Only files inside the selected folder are uploaded. Empty folders are skipped because S3 stores objects, not directories."
+        panel.message = "The selected folder will be uploaded to \(destination). Only files are uploaded; empty folders are skipped because S3 stores objects, not directories."
         return panel.runModal() == .OK ? panel.url : nil
     }
 }
 
 enum UploadConfirmation {
     @MainActor
-    static func shouldContinueReplacing(count: Int) -> Bool {
+    static func shouldContinueReplacing(count: Int, destination: String) -> Bool {
         guard count > 0 else {
             return true
         }
 
         let alert = NSAlert()
         alert.messageText = count == 1 ? "Replace existing object?" : "Replace \(count) existing objects?"
-        alert.informativeText = "S3 uploads write objects by key. Continuing will overwrite object\(count == 1 ? "" : "s") with the same destination key."
+        alert.informativeText = "The upload destination is \(destination). Continuing will overwrite object\(count == 1 ? "" : "s") with the same key. This cannot be undone from S3 Explorer."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Replace")
         alert.addButton(withTitle: "Cancel")
@@ -933,9 +1026,9 @@ enum DeleteConfirmation {
     static func shouldDeleteObject(_ entry: S3Entry) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Delete \(entry.displayName)?"
-        alert.informativeText = "This permanently deletes the S3 object with key:\n\(entry.key)"
+        alert.informativeText = "This permanently deletes one S3 object. Key:\n\(entry.key)"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Delete Object")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -944,7 +1037,7 @@ enum DeleteConfirmation {
     static func shouldDeleteFolder(_ entry: S3Entry, objectCount: Int) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Delete \(entry.displayName)?"
-        alert.informativeText = "S3 does not store a real folder here. This permanently deletes \(objectCount) object\(objectCount == 1 ? "" : "s") whose key starts with:\n\(entry.key)"
+        alert.informativeText = "This is a prefix, not a real folder. S3 Explorer will permanently delete \(objectCount) object\(objectCount == 1 ? "" : "s") whose key starts with:\n\(entry.key)"
         alert.alertStyle = .critical
         alert.addButton(withTitle: "Delete Objects")
         alert.addButton(withTitle: "Cancel")

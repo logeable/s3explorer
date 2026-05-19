@@ -132,16 +132,37 @@ struct ContentView: View {
             }
 
             if !viewModel.downloadJobs.isEmpty {
-                Section("Transfers") {
+                Section {
                     ForEach(viewModel.downloadJobs) { job in
                         TransferSidebarRow(job: job)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if viewModel.canRevealDownload(job) {
+                                    viewModel.revealDownload(job)
+                                }
+                            }
                             .contextMenu {
                                 Button("Show in Finder") {
                                     viewModel.revealDownload(job)
                                 }
-                                .disabled(job.direction != .download || job.destinationPath == nil)
+                                .disabled(!viewModel.canRevealDownload(job))
+
+                                Button("Copy Detail") {
+                                    viewModel.copyTransferDetail(job)
+                                }
+
+                                Divider()
+
+                                Button("Remove from History", role: .destructive) {
+                                    viewModel.removeTransfer(job)
+                                }
                             }
                     }
+                } header: {
+                    TransferSectionHeader(
+                        canClear: viewModel.hasFinishedTransfers,
+                        clearFinished: viewModel.clearFinishedTransfers
+                    )
                 }
             }
         }
@@ -214,6 +235,24 @@ struct ContentView: View {
 
     private var browserToolbar: some View {
         HStack(spacing: 10) {
+            ControlGroup {
+                Button {
+                    Task { await viewModel.goBack() }
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .help("Back")
+                .disabled(!viewModel.canGoBack || viewModel.isLoading)
+
+                Button {
+                    Task { await viewModel.goForward() }
+                } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .help("Forward")
+                .disabled(!viewModel.canGoForward || viewModel.isLoading)
+            }
+
             ControlGroup {
                 Button {
                     Task { await viewModel.goUp() }
@@ -319,8 +358,36 @@ struct ContentView: View {
 
             Spacer()
 
+            if viewModel.runningTransferCount > 0 {
+                Label("\(viewModel.runningTransferCount) active", systemImage: "arrow.up.arrow.down.circle")
+                    .foregroundStyle(.secondary)
+
+                Divider()
+                    .frame(height: 14)
+            } else if viewModel.failedTransferCount > 0 {
+                Label("\(viewModel.failedTransferCount) failed", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+
+                Divider()
+                    .frame(height: 14)
+            }
+
+            if let selectedEntry = viewModel.selectedEntry {
+                HStack(spacing: 4) {
+                    Image(systemName: selectedEntry.systemImage)
+                    Text(selectedEntry.displayName)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 220, alignment: .trailing)
+
+                Divider()
+                    .frame(height: 14)
+            }
+
             if !viewModel.searchText.isEmpty {
-                Text("\(viewModel.filteredEntries.count) matches")
+                Text("\(viewModel.filteredEntries.count) of \(viewModel.entries.count) matches")
                     .foregroundStyle(.secondary)
             } else if viewModel.hasUsableConnection {
                 Text("\(viewModel.entries.count) items")
@@ -919,14 +986,39 @@ struct InlineQuickLookPreview: NSViewRepresentable {
     }
 }
 
+struct TransferSectionHeader: View {
+    let canClear: Bool
+    let clearFinished: () -> Void
+
+    var body: some View {
+        HStack {
+            Text("Transfers")
+            Spacer()
+            Button(action: clearFinished) {
+                Image(systemName: "checkmark.circle")
+                    .imageScale(.small)
+            }
+            .buttonStyle(.plain)
+            .help("Clear finished transfers")
+            .disabled(!canClear)
+        }
+    }
+}
+
 struct TransferSidebarRow: View {
     let job: DownloadJob
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: systemImage)
-                .foregroundStyle(color)
-                .frame(width: 22)
+            if job.status == .running {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 22)
+            } else {
+                Image(systemName: systemImage)
+                    .foregroundStyle(color)
+                    .frame(width: 22)
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.title)
@@ -938,6 +1030,12 @@ struct TransferSidebarRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+
+            Spacer(minLength: 6)
+
+            Text(statusText)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(color)
         }
         .padding(.vertical, 3)
     }
@@ -950,6 +1048,17 @@ struct TransferSidebarRow: View {
             return "checkmark.circle"
         case .failed:
             return "exclamationmark.triangle"
+        }
+    }
+
+    private var statusText: String {
+        switch job.status {
+        case .running:
+            return job.direction == .upload ? "Uploading" : "Downloading"
+        case .completed:
+            return "Done"
+        case .failed:
+            return "Failed"
         }
     }
 

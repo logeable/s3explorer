@@ -169,7 +169,7 @@ struct ObjectTableView: NSViewRepresentable {
                 menu.addItem(menuItem("Open", action: #selector(openContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Download as ZIP", action: #selector(downloadContextItem(_:)), entry: entry))
             } else {
-                menu.addItem(menuItem("Preview", action: #selector(previewContextItem(_:)), entry: entry))
+                menu.addItem(menuItem("Quick Look", action: #selector(previewContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Download", action: #selector(downloadContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Share", action: #selector(shareContextItem(_:)), entry: entry))
             }
