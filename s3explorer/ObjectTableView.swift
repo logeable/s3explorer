@@ -40,14 +40,15 @@ struct ObjectTableView: NSViewRepresentable {
         tableView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
         tableView.allowsMultipleSelection = false
         tableView.allowsEmptySelection = true
-        tableView.rowHeight = 34
+        tableView.rowHeight = 38
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.selectionHighlightStyle = .regular
         tableView.style = .fullWidth
         tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.headerView = NSTableHeaderView()
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
 
-        addColumn(to: tableView, id: .name, title: "Name", width: 320, minWidth: 220)
+        addColumn(to: tableView, id: .name, title: "Name", width: 360, minWidth: 240)
         addColumn(to: tableView, id: .size, title: "Size", width: 110, minWidth: 90, maxWidth: 140)
         addColumn(to: tableView, id: .modified, title: "Modified", width: 160, minWidth: 140, maxWidth: 190)
         addColumn(to: tableView, id: .type, title: "Type", width: 100, minWidth: 80, maxWidth: 130)
@@ -62,8 +63,21 @@ struct ObjectTableView: NSViewRepresentable {
         }
 
         context.coordinator.parent = self
+        let rowSignatures = entries.map { entry in
+            [
+                entry.id,
+                entry.displayName,
+                String(entry.size),
+                entry.lastModified?.timeIntervalSince1970.description ?? "",
+                entry.eTag ?? ""
+            ].joined(separator: "|")
+        }
+        if context.coordinator.renderedRowSignatures != rowSignatures {
+            tableView.reloadData()
+            context.coordinator.renderedRowSignatures = rowSignatures
+        }
+
         context.coordinator.isUpdatingSelection = true
-        tableView.reloadData()
         context.coordinator.updateSortIndicator(in: tableView)
 
         if let selection,
@@ -98,6 +112,7 @@ struct ObjectTableView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, ObjectNSTableViewInteractionDelegate {
         var parent: ObjectTableView
         var isUpdatingSelection = false
+        var renderedRowSignatures: [String] = []
 
         init(_ parent: ObjectTableView) {
             self.parent = parent
@@ -120,12 +135,16 @@ struct ObjectTableView: NSViewRepresentable {
             case .name:
                 return nameCell(for: entry)
             case .size:
-                return textCell(entry.isFolder ? "--" : entry.size.byteCountText, alignment: .right)
+                return textCell(entry.isFolder ? "-" : entry.size.byteCountText, alignment: .right)
             case .modified:
-                return textCell(entry.lastModified?.listText ?? "--")
+                return textCell(entry.lastModified?.listText ?? "-")
             case .type:
                 return textCell(entry.isFolder ? "Folder" : (entry.fileExtension.isEmpty ? "Object" : entry.fileExtension.uppercased()))
             }
+        }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            ObjectTableRowView()
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -204,10 +223,11 @@ struct ObjectTableView: NSViewRepresentable {
             imageView.translatesAutoresizingMaskIntoConstraints = false
 
             let textField = NSTextField(labelWithString: entry.displayName)
-            textField.font = .systemFont(ofSize: NSFont.systemFontSize, weight: entry.isFolder ? .medium : .regular)
+            textField.font = .systemFont(ofSize: NSFont.systemFontSize + 0.5, weight: entry.isFolder ? .medium : .regular)
             textField.textColor = .labelColor
             textField.lineBreakMode = .byTruncatingTail
             textField.translatesAutoresizingMaskIntoConstraints = false
+            textField.toolTip = entry.key
 
             cell.addSubview(imageView)
             cell.addSubview(textField)
@@ -217,9 +237,9 @@ struct ObjectTableView: NSViewRepresentable {
             NSLayoutConstraint.activate([
                 imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
                 imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                imageView.widthAnchor.constraint(equalToConstant: 18),
-                imageView.heightAnchor.constraint(equalToConstant: 18),
-                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 8),
+                imageView.widthAnchor.constraint(equalToConstant: 19),
+                imageView.heightAnchor.constraint(equalToConstant: 19),
+                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 9),
                 textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
@@ -235,6 +255,7 @@ struct ObjectTableView: NSViewRepresentable {
             textField.alignment = alignment
             textField.lineBreakMode = .byTruncatingTail
             textField.translatesAutoresizingMaskIntoConstraints = false
+            textField.toolTip = value
             cell.addSubview(textField)
             cell.textField = textField
 
@@ -430,5 +451,57 @@ final class ObjectNSTableView: NSTableView {
             return
         }
         super.keyDown(with: event)
+    }
+}
+
+final class ObjectTableRowView: NSTableRowView {
+    private var trackingAreaToken: NSTrackingArea?
+    private var isHovered = false
+
+    override func updateTrackingAreas() {
+        if let trackingAreaToken {
+            removeTrackingArea(trackingAreaToken)
+        }
+
+        let trackingArea = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(trackingArea)
+        trackingAreaToken = trackingArea
+        super.updateTrackingAreas()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+
+        guard !isSelected, isHovered else {
+            return
+        }
+
+        let rect = bounds.insetBy(dx: 6, dy: 2)
+        NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else {
+            return
+        }
+
+        let rect = bounds.insetBy(dx: 6, dy: 2)
+        NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
     }
 }

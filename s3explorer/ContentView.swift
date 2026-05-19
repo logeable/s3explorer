@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var showingProfileEditor = false
     @State private var draftProfile = S3Profile()
     @State private var profileEditorTitle = "Connection Profile"
+    @State private var isTransferTrayExpanded = true
 
     var body: some View {
         NavigationSplitView {
@@ -130,41 +131,6 @@ struct ContentView: View {
                     }
                 }
             }
-
-            if !viewModel.downloadJobs.isEmpty {
-                Section {
-                    ForEach(viewModel.downloadJobs) { job in
-                        TransferSidebarRow(job: job)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if viewModel.canRevealDownload(job) {
-                                    viewModel.revealDownload(job)
-                                }
-                            }
-                            .contextMenu {
-                                Button("Show in Finder") {
-                                    viewModel.revealDownload(job)
-                                }
-                                .disabled(!viewModel.canRevealDownload(job))
-
-                                Button("Copy Detail") {
-                                    viewModel.copyTransferDetail(job)
-                                }
-
-                                Divider()
-
-                                Button("Remove from History", role: .destructive) {
-                                    viewModel.removeTransfer(job)
-                                }
-                            }
-                    }
-                } header: {
-                    TransferSectionHeader(
-                        canClear: viewModel.hasFinishedTransfers,
-                        clearFinished: viewModel.clearFinishedTransfers
-                    )
-                }
-            }
         }
         .listStyle(.sidebar)
         .navigationTitle("Buckets")
@@ -224,6 +190,22 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 objectTable
+            }
+
+            if !viewModel.downloadJobs.isEmpty {
+                Divider()
+                TransferTray(
+                    jobs: viewModel.downloadJobs,
+                    isExpanded: $isTransferTrayExpanded,
+                    runningCount: viewModel.runningTransferCount,
+                    failedCount: viewModel.failedTransferCount,
+                    canClear: viewModel.hasFinishedTransfers,
+                    canReveal: { viewModel.canRevealDownload($0) },
+                    reveal: { viewModel.revealDownload($0) },
+                    copyDetail: { viewModel.copyTransferDetail($0) },
+                    remove: { viewModel.removeTransfer($0) },
+                    clearFinished: viewModel.clearFinishedTransfers
+                )
             }
 
             Divider()
@@ -358,20 +340,6 @@ struct ContentView: View {
 
             Spacer()
 
-            if viewModel.runningTransferCount > 0 {
-                Label("\(viewModel.runningTransferCount) active", systemImage: "arrow.up.arrow.down.circle")
-                    .foregroundStyle(.secondary)
-
-                Divider()
-                    .frame(height: 14)
-            } else if viewModel.failedTransferCount > 0 {
-                Label("\(viewModel.failedTransferCount) failed", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-
-                Divider()
-                    .frame(height: 14)
-            }
-
             if let selectedEntry = viewModel.selectedEntry {
                 HStack(spacing: 4) {
                     Image(systemName: selectedEntry.systemImage)
@@ -403,7 +371,7 @@ struct ContentView: View {
     private var inspector: some View {
         if let entry = viewModel.selectedEntry {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     InspectorHeader(entry: entry)
 
                     InspectorActions(
@@ -416,14 +384,13 @@ struct ContentView: View {
                         delete: { Task { await delete(entry) } }
                     )
 
-                    Divider()
-
-                    InlinePreviewPanel(
-                        entry: entry,
-                        state: viewModel.inlinePreviewState,
-                        copyPreview: { viewModel.copyInlinePreview() },
-                        openExternalPreview: { Task { previewURL = await preview(entry) } }
-                    )
+                    if !entry.isFolder {
+                        InlinePreviewPanel(
+                            entry: entry,
+                            state: viewModel.inlinePreviewState,
+                            copyPreview: { viewModel.copyInlinePreview() }
+                        )
+                    }
 
                     MetadataSection(entry: entry) {
                         viewModel.copySelectedKey()
@@ -685,30 +652,29 @@ struct InspectorHeader: View {
     let entry: S3Entry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: entry.systemImage)
-                    .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(entry.isFolder ? .blue : .secondary)
-                    .frame(width: 44, height: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: entry.systemImage)
+                .font(.system(size: 25, weight: .medium))
+                .foregroundStyle(entry.isFolder ? .blue : .secondary)
+                .frame(width: 46, height: 46)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(entry.displayName)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(3)
-                    Text(entry.isFolder ? "Prefix" : entry.size.byteCountText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(entry.displayName)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(3)
+                    .truncationMode(.middle)
+
+                HStack(spacing: 6) {
+                    Text(entry.isFolder ? "Folder Prefix" : "Object")
+                    if !entry.isFolder {
+                        Text("·")
+                        Text(entry.size.byteCountText)
+                    }
                 }
-            }
-
-            Text(entry.key)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .lineLimit(3)
-                .truncationMode(.middle)
+            }
         }
     }
 }
@@ -723,54 +689,65 @@ struct InspectorActions: View {
     let delete: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        HStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                primaryActionsHorizontal
-                primaryActionsVertical
+                primaryAction
+                primaryActionCompact
+            }
+            .buttonStyle(.borderedProminent)
+
+            Button(action: download) {
+                Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(.bordered)
 
-            Button(role: .destructive, action: delete) {
-                Label("Delete", systemImage: "trash")
+            if !entry.isFolder {
+                Button(action: share) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Menu {
+                Button(role: .destructive, action: delete) {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
             .buttonStyle(.bordered)
         }
         .disabled(isLoading)
     }
 
-    private var primaryActionsHorizontal: some View {
-        HStack(spacing: 8) {
-            primaryActionButtons
+    private var primaryAction: some View {
+        Button(action: entry.isFolder ? open : preview) {
+            Label(entry.isFolder ? "Open" : "Quick Look", systemImage: entry.isFolder ? "folder" : "eye")
         }
     }
 
-    private var primaryActionsVertical: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            primaryActionButtons
+    private var primaryActionCompact: some View {
+        Button(action: entry.isFolder ? open : preview) {
+            Image(systemName: entry.isFolder ? "folder" : "eye")
         }
+        .help(entry.isFolder ? "Open" : "Quick Look")
     }
+}
 
-    @ViewBuilder
-    private var primaryActionButtons: some View {
-            if entry.isFolder {
-                Button(action: open) {
-                    Label("Open", systemImage: "folder")
-                }
-            } else {
-                Button(action: preview) {
-                    Label("Quick Look", systemImage: "eye")
-                }
-            }
+struct InspectorSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
 
-            Button(action: download) {
-                Label(entry.isFolder ? "Download ZIP" : "Download", systemImage: "square.and.arrow.down")
-            }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title)
+                .font(.headline)
 
-            if !entry.isFolder {
-                Button(action: share) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
+            VStack(spacing: 0) {
+                content
             }
+            .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
     }
 }
 
@@ -779,45 +756,47 @@ struct MetadataSection: View {
     let copyKey: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Details")
-                .font(.headline)
-
-            VStack(spacing: 0) {
-                MetadataRow(title: "Kind", value: entry.isFolder ? "Folder Prefix" : "Object")
-                if !entry.isFolder {
-                    Divider()
-                    MetadataRow(title: "Size", value: entry.size.byteCountText)
+        InspectorSection(title: "Details") {
+            MetadataRow(title: "Key", value: entry.key, selectable: true) {
+                Button(action: copyKey) {
+                    Image(systemName: "doc.on.doc")
                 }
-                if let lastModified = entry.lastModified {
-                    Divider()
-                    MetadataRow(title: "Modified", value: lastModified.listText)
-                }
-                if let eTag = entry.eTag {
-                    Divider()
-                    MetadataRow(title: "ETag", value: eTag, selectable: true)
-                }
+                .buttonStyle(.borderless)
+                .help("Copy key")
             }
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            Button(action: copyKey) {
-                Label("Copy Key", systemImage: "doc.on.doc")
+            Divider()
+            MetadataRow(title: "Kind", value: entry.isFolder ? "Folder Prefix" : "Object")
+
+            if !entry.isFolder {
+                Divider()
+                MetadataRow(title: "Size", value: entry.size.byteCountText)
             }
-            .buttonStyle(.bordered)
+
+            if let lastModified = entry.lastModified {
+                Divider()
+                MetadataRow(title: "Modified", value: lastModified.listText)
+            }
+
+            if let eTag = entry.eTag {
+                Divider()
+                MetadataRow(title: "ETag", value: eTag, selectable: true)
+            }
         }
     }
 }
 
-struct MetadataRow: View {
+struct MetadataRow<Accessory: View>: View {
     let title: String
     let value: String
     var selectable = false
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(title)
                 .foregroundStyle(.secondary)
-                .frame(width: 72, alignment: .leading)
+                .frame(width: 66, alignment: .leading)
 
             if selectable {
                 Text(value)
@@ -827,6 +806,8 @@ struct MetadataRow: View {
                 Text(value)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            accessory
         }
         .font(.callout)
         .padding(.horizontal, 12)
@@ -834,37 +815,61 @@ struct MetadataRow: View {
     }
 }
 
+extension MetadataRow where Accessory == EmptyView {
+    init(title: String, value: String, selectable: Bool = false) {
+        self.title = title
+        self.value = value
+        self.selectable = selectable
+        self.accessory = EmptyView()
+    }
+}
+
 struct InlinePreviewPanel: View {
     let entry: S3Entry
     let state: InlinePreviewState
     let copyPreview: () -> Void
-    let openExternalPreview: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Preview")
-                    .font(.headline)
-                Spacer()
-                if !entry.isFolder {
+        InspectorSection(title: "Preview") {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(previewSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
                     Button(action: copyPreview) {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                     .disabled(!canCopy)
                 }
-            }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
-            previewBody
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .background(.background)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(.quaternary)
-                        .allowsHitTesting(false)
-                }
+                Divider()
+
+                previewBody
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .background(.background)
+            }
         }
+    }
+
+    private var previewSubtitle: String {
+        if entry.isInlineMediaPreview {
+            return "Inline media preview"
+        }
+
+        if entry.isInlineTextPreview {
+            return "Text preview"
+        }
+
+        if entry.isInlineImagePreview {
+            return "Image preview"
+        }
+
+        return "Inline preview"
     }
 
     private var canCopy: Bool {
@@ -899,12 +904,7 @@ struct InlinePreviewPanel: View {
                 placeholder("Preparing preview.", systemImage: "hourglass")
             }
         case .unsupported(let message):
-            placeholder(message, systemImage: "eye.slash") {
-                Button(action: openExternalPreview) {
-                    Label("Quick Look", systemImage: "eye")
-                }
-                .buttonStyle(.bordered)
-            }
+            placeholder(message, systemImage: "eye.slash")
         case .failed(let message):
             placeholder(message, systemImage: "exclamationmark.triangle")
         }
@@ -986,44 +986,121 @@ struct InlineQuickLookPreview: NSViewRepresentable {
     }
 }
 
-struct TransferSectionHeader: View {
+struct TransferTray: View {
+    let jobs: [DownloadJob]
+    @Binding var isExpanded: Bool
+    let runningCount: Int
+    let failedCount: Int
     let canClear: Bool
+    let canReveal: (DownloadJob) -> Bool
+    let reveal: (DownloadJob) -> Void
+    let copyDetail: (DownloadJob) -> Void
+    let remove: (DownloadJob) -> Void
     let clearFinished: () -> Void
 
     var body: some View {
-        HStack {
-            Text("Transfers")
-            Spacer()
-            Button(action: clearFinished) {
-                Image(systemName: "checkmark.circle")
-                    .imageScale(.small)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    isExpanded.toggle()
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 14)
+                }
+                .buttonStyle(.plain)
+                .help(isExpanded ? "Hide transfers" : "Show transfers")
+
+                Label("Transfers", systemImage: "arrow.up.arrow.down")
+                    .font(.callout.weight(.semibold))
+
+                Text(summaryText)
+                    .font(.footnote)
+                    .foregroundStyle(summaryColor)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Button("Clear Finished", action: clearFinished)
+                    .buttonStyle(.borderless)
+                    .disabled(!canClear)
             }
-            .buttonStyle(.plain)
-            .help("Clear finished transfers")
-            .disabled(!canClear)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            if isExpanded {
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(jobs) { job in
+                            TransferTrayRow(
+                                job: job,
+                                canReveal: canReveal(job),
+                                reveal: { reveal(job) },
+                                copyDetail: { copyDetail(job) },
+                                remove: { remove(job) }
+                            )
+
+                            if job.id != jobs.last?.id {
+                                Divider()
+                                    .padding(.leading, 46)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 176)
+            }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var summaryText: String {
+        if runningCount > 0 && failedCount > 0 {
+            return "\(runningCount) active · \(failedCount) failed"
+        }
+
+        if runningCount > 0 {
+            return "\(runningCount) active"
+        }
+
+        if failedCount > 0 {
+            return "\(failedCount) failed"
+        }
+
+        return "\(jobs.count) recent"
+    }
+
+    private var summaryColor: Color {
+        failedCount > 0 ? .red : .secondary
     }
 }
 
-struct TransferSidebarRow: View {
+struct TransferTrayRow: View {
     let job: DownloadJob
+    let canReveal: Bool
+    let reveal: () -> Void
+    let copyDetail: () -> Void
+    let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            if job.status == .running {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 22)
-            } else {
-                Image(systemName: systemImage)
-                    .foregroundStyle(color)
-                    .frame(width: 22)
-            }
+            statusIndicator
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(job.title)
-                    .font(.callout)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(job.title)
+                        .font(.callout)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Text(directionText)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                }
+
                 Text(job.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1031,13 +1108,68 @@ struct TransferSidebarRow: View {
                     .truncationMode(.middle)
             }
 
-            Spacer(minLength: 6)
+            Spacer()
 
             Text(statusText)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(statusColor)
+                .frame(minWidth: 74, alignment: .trailing)
+
+            HStack(spacing: 8) {
+                if canReveal {
+                    Button("Show in Finder", action: reveal)
+                        .buttonStyle(.borderless)
+                }
+
+                if job.status == .failed {
+                    Button("Copy Error", action: copyDetail)
+                        .buttonStyle(.borderless)
+                }
+
+                if job.status != .running {
+                    Button {
+                        remove()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove from history")
+                }
+            }
         }
-        .padding(.vertical, 3)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .contextMenu {
+            Button("Show in Finder", action: reveal)
+                .disabled(!canReveal)
+
+            Button("Copy Detail", action: copyDetail)
+
+            if job.status != .running {
+                Divider()
+
+                Button("Remove from History", role: .destructive, action: remove)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusIndicator: some View {
+        ZStack {
+            if job.status == .running {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(statusColor)
+            }
+        }
+        .frame(width: 24)
+    }
+
+    private var directionText: String {
+        job.direction == .upload ? "Upload" : "Download"
     }
 
     private var systemImage: String {
@@ -1062,7 +1194,7 @@ struct TransferSidebarRow: View {
         }
     }
 
-    private var color: Color {
+    private var statusColor: Color {
         switch job.status {
         case .running:
             return .accentColor
@@ -1081,38 +1213,55 @@ struct ConnectionProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(title)
-                .font(.title2)
-                .fontWeight(.semibold)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.title2.weight(.semibold))
+
+                Text(profile.connection.bucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Configure a bucket connection." : profile.connection.bucket)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
 
             Form {
-                Section {
+                Section("Profile") {
                     TextField("Profile Name", text: $profile.name)
+                }
+
+                Section("Storage") {
                     TextField("Endpoint", text: $profile.connection.endpoint)
                         .textContentType(.URL)
                     TextField("Region", text: $profile.connection.region)
                     TextField("Bucket", text: $profile.connection.bucket)
                 }
 
-                Section {
+                Section("Credentials") {
                     TextField("Access Key ID", text: $profile.connection.accessKeyID)
                     SecureField("Secret Access Key", text: $profile.connection.secretAccessKey)
                     TextField("Session Token", text: $profile.connection.sessionToken, axis: .vertical)
                         .lineLimit(2...4)
+                }
+
+                Section("Options") {
                     Toggle("Use path-style endpoint", isOn: $profile.connection.usePathStyle)
                 }
             }
             .formStyle(.grouped)
 
             HStack {
-                Text("Secrets are currently stored with the profile on this Mac.")
+                Label("Secrets are stored with this profile on this Mac.", systemImage: "lock")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .labelStyle(.titleAndIcon)
+
                 Spacer()
+
                 Button("Cancel") {
                     dismiss()
                 }
+
                 Button("Save") {
                     onConnect()
                 }
@@ -1121,7 +1270,7 @@ struct ConnectionProfileEditor: View {
             }
         }
         .padding(24)
-        .frame(width: 520, height: 560)
+        .frame(width: 540, height: 610)
     }
 }
 
