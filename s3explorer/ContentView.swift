@@ -251,118 +251,10 @@ struct ContentView: View {
 
     private var browserToolbar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ControlGroup {
-                    Button {
-                        Task { await viewModel.goBack() }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .help("Back")
-                    .disabled(!viewModel.canGoBack || viewModel.isLoading)
-
-                    Button {
-                        Task { await viewModel.goForward() }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .help("Forward")
-                    .disabled(!viewModel.canGoForward || viewModel.isLoading)
-                }
-
-                ControlGroup {
-                    Button {
-                        Task { await viewModel.goUp() }
-                    } label: {
-                        Image(systemName: "chevron.up")
-                    }
-                    .help("Go to parent folder")
-                    .disabled(!viewModel.canGoUp || viewModel.isLoading)
-
-                    Button {
-                        Task { await viewModel.loadCurrentPrefix() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("Refresh")
-                    .keyboardShortcut("r", modifiers: .command)
-                    .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
-                }
-
-                Spacer(minLength: 16)
-
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search objects", text: $viewModel.searchText)
-                        .textFieldStyle(.plain)
-
-                    if !viewModel.searchText.isEmpty {
-                        Button {
-                            Task { await viewModel.clearSearch() }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .symbolRenderingMode(.hierarchical)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Clear search")
-                        .keyboardShortcut(.escape, modifiers: [])
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(width: 220)
-                .background(.background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(.quaternary)
-                }
-
-                Picker("", selection: Binding(
-                    get: { viewModel.listScope },
-                    set: { scope in Task { await viewModel.setListScope(scope) } }
-                )) {
-                    Text("Path").tag(S3ListScope.currentPath)
-                    Text("Recursive").tag(S3ListScope.recursive)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 132)
-                .controlSize(.small)
-                .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
-
-                Menu {
-                    Button {
-                        Task { await viewModel.uploadFiles() }
-                    } label: {
-                        Label("Upload Files", systemImage: "doc.badge.plus")
-                    }
-
-                    Button {
-                        Task { await viewModel.uploadFolder() }
-                    } label: {
-                        Label("Upload Folder", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    Label("Upload", systemImage: "square.and.arrow.up")
-                }
-                .help("Upload to current path")
-                .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
-                .buttonStyle(.borderedProminent)
-
-                BrowserOptionsMenu(
-                    canAddFavorite: !viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix },
-                    canUseConnection: viewModel.hasUsableConnection,
-                    isLoading: viewModel.isLoading,
-                    sortKey: viewModel.sortKey,
-                    sortDirection: viewModel.sortDirection,
-                    addFavorite: viewModel.addCurrentPathToFavorites,
-                    editProfile: { editProfile(viewModel.profile) },
-                    downloadCurrentFolder: { Task { await viewModel.downloadCurrentFolder() } },
-                    toggleSort: viewModel.toggleSort
-                )
-                .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+            ViewThatFits(in: .horizontal) {
+                expandedToolbarControls
+                compactToolbarControls
+                minimalToolbarControls
             }
             .buttonStyle(.bordered)
             .padding(.horizontal, 12)
@@ -385,6 +277,270 @@ struct ContentView: View {
             .padding(.bottom, 7)
         }
         .background(.bar)
+    }
+
+    private var expandedToolbarControls: some View {
+        HStack(spacing: 8) {
+            toolbarNavigationControls
+            toolbarLocationControls
+
+            Spacer(minLength: 16)
+
+            toolbarSearchField(width: 220)
+            toolbarScopePicker
+            toolbarUploadMenu(prominent: true)
+            toolbarOptionsMenu
+        }
+    }
+
+    private var compactToolbarControls: some View {
+        HStack(spacing: 8) {
+            toolbarNavigationControls
+            toolbarLocationControls
+
+            Spacer(minLength: 10)
+
+            toolbarSearchField(width: 180)
+            toolbarScopeMenu
+            toolbarUploadMenu(prominent: false)
+            toolbarOptionsMenu
+        }
+    }
+
+    private var minimalToolbarControls: some View {
+        HStack(spacing: 8) {
+            toolbarNavigationControls
+
+            Spacer(minLength: 8)
+
+            toolbarSearchField(width: 150)
+            toolbarCompactActionsMenu
+        }
+    }
+
+    private var toolbarNavigationControls: some View {
+        ControlGroup {
+            Button {
+                Task { await viewModel.goBack() }
+            } label: {
+                Image(systemName: "chevron.left")
+            }
+            .help("Back")
+            .disabled(!viewModel.canGoBack || viewModel.isLoading)
+
+            Button {
+                Task { await viewModel.goForward() }
+            } label: {
+                Image(systemName: "chevron.right")
+            }
+            .help("Forward")
+            .disabled(!viewModel.canGoForward || viewModel.isLoading)
+        }
+        .fixedSize()
+    }
+
+    private var toolbarLocationControls: some View {
+        ControlGroup {
+            Button {
+                Task { await viewModel.goUp() }
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            .help("Go to parent folder")
+            .disabled(!viewModel.canGoUp || viewModel.isLoading)
+
+            Button {
+                Task { await viewModel.loadCurrentPrefix() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .help("Refresh")
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+        }
+        .fixedSize()
+    }
+
+    private func toolbarSearchField(width: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search objects", text: $viewModel.searchText)
+                .textFieldStyle(.plain)
+
+            if !viewModel.searchText.isEmpty {
+                Button {
+                    Task { await viewModel.clearSearch() }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .symbolRenderingMode(.hierarchical)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Clear search")
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(width: width)
+        .background(.background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(.quaternary)
+        }
+        .layoutPriority(1)
+    }
+
+    private var toolbarScopePicker: some View {
+        Picker("", selection: Binding(
+            get: { viewModel.listScope },
+            set: { scope in Task { await viewModel.setListScope(scope) } }
+        )) {
+            Text("Path").tag(S3ListScope.currentPath)
+            Text("Recursive").tag(S3ListScope.recursive)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(width: 132)
+        .controlSize(.small)
+        .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+        .fixedSize()
+    }
+
+    private var toolbarScopeMenu: some View {
+        Menu {
+            Button {
+                Task { await viewModel.setListScope(.currentPath) }
+            } label: {
+                Label("Current Path", systemImage: viewModel.listScope == .currentPath ? "checkmark" : "folder")
+            }
+
+            Button {
+                Task { await viewModel.setListScope(.recursive) }
+            } label: {
+                Label("Recursive", systemImage: viewModel.listScope == .recursive ? "checkmark" : "point.3.connected.trianglepath.dotted")
+            }
+        } label: {
+            Label(viewModel.listScope == .recursive ? "Recursive" : "Path", systemImage: "list.bullet")
+                .labelStyle(.iconOnly)
+        }
+        .help(viewModel.listScope == .recursive ? "Recursive listing" : "Current path listing")
+        .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func toolbarUploadMenu(prominent: Bool) -> some View {
+        if prominent {
+            Menu {
+                uploadMenuItems
+            } label: {
+                Label("Upload", systemImage: "square.and.arrow.up")
+            }
+            .help("Upload to current path")
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+        } else {
+            Menu {
+                uploadMenuItems
+            } label: {
+                Label("Upload", systemImage: "square.and.arrow.up")
+                    .labelStyle(.iconOnly)
+            }
+            .help("Upload to current path")
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+            .buttonStyle(.bordered)
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private var uploadMenuItems: some View {
+        Button {
+            Task { await viewModel.uploadFiles() }
+        } label: {
+            Label("Upload Files", systemImage: "doc.badge.plus")
+        }
+
+        Button {
+            Task { await viewModel.uploadFolder() }
+        } label: {
+            Label("Upload Folder", systemImage: "folder.badge.plus")
+        }
+    }
+
+    private var toolbarOptionsMenu: some View {
+        BrowserOptionsMenu(
+            canAddFavorite: !viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix },
+            canUseConnection: viewModel.hasUsableConnection,
+            isLoading: viewModel.isLoading,
+            sortKey: viewModel.sortKey,
+            sortDirection: viewModel.sortDirection,
+            addFavorite: viewModel.addCurrentPathToFavorites,
+            editProfile: { editProfile(viewModel.profile) },
+            downloadCurrentFolder: { Task { await viewModel.downloadCurrentFolder() } },
+            toggleSort: viewModel.toggleSort
+        )
+        .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+        .fixedSize()
+    }
+
+    private var toolbarCompactActionsMenu: some View {
+        Menu {
+            Button {
+                Task { await viewModel.goUp() }
+            } label: {
+                Label("Go to Parent Folder", systemImage: "chevron.up")
+            }
+            .disabled(!viewModel.canGoUp || viewModel.isLoading)
+
+            Button {
+                Task { await viewModel.loadCurrentPrefix() }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
+
+            Divider()
+
+            Menu {
+                Button {
+                    Task { await viewModel.setListScope(.currentPath) }
+                } label: {
+                    Label("Current Path", systemImage: viewModel.listScope == .currentPath ? "checkmark" : "folder")
+                }
+
+                Button {
+                    Task { await viewModel.setListScope(.recursive) }
+                } label: {
+                    Label("Recursive", systemImage: viewModel.listScope == .recursive ? "checkmark" : "point.3.connected.trianglepath.dotted")
+                }
+            } label: {
+                Label("Listing Scope", systemImage: "list.bullet")
+            }
+
+            uploadMenuItems
+
+            Divider()
+
+            BrowserOptionsMenuItems(
+                canAddFavorite: !viewModel.favorites.contains { $0.prefix == viewModel.currentPrefix },
+                canUseConnection: viewModel.hasUsableConnection,
+                isLoading: viewModel.isLoading,
+                sortKey: viewModel.sortKey,
+                sortDirection: viewModel.sortDirection,
+                addFavorite: viewModel.addCurrentPathToFavorites,
+                editProfile: { editProfile(viewModel.profile) },
+                downloadCurrentFolder: { Task { await viewModel.downloadCurrentFolder() } },
+                toggleSort: viewModel.toggleSort
+            )
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .help("More actions")
+        .fixedSize()
     }
 
     private var objectTable: some View {
@@ -715,37 +871,63 @@ struct BrowserOptionsMenu: View {
 
     var body: some View {
         Menu {
-            Menu {
-                ForEach(S3EntrySort.allCases, id: \.self) { key in
-                    Button {
-                        toggleSort(key)
-                    } label: {
-                        Label(title(for: key), systemImage: image(for: key))
-                    }
-                }
-            } label: {
-                Label("Sort", systemImage: "arrow.up.arrow.down")
-            }
-
-            Button(action: addFavorite) {
-                Label("Add Current Path to Favorites", systemImage: "star")
-            }
-            .disabled(!canAddFavorite || !canUseConnection || isLoading)
-
-            Button(action: downloadCurrentFolder) {
-                Label("Download Current Path as ZIP", systemImage: "archivebox")
-            }
-            .disabled(!canUseConnection || isLoading)
-
-            Divider()
-
-            Button(action: editProfile) {
-                Label("Edit Profile", systemImage: "slider.horizontal.3")
-            }
+            BrowserOptionsMenuItems(
+                canAddFavorite: canAddFavorite,
+                canUseConnection: canUseConnection,
+                isLoading: isLoading,
+                sortKey: sortKey,
+                sortDirection: sortDirection,
+                addFavorite: addFavorite,
+                editProfile: editProfile,
+                downloadCurrentFolder: downloadCurrentFolder,
+                toggleSort: toggleSort
+            )
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .help("More actions")
+    }
+}
+
+struct BrowserOptionsMenuItems: View {
+    let canAddFavorite: Bool
+    let canUseConnection: Bool
+    let isLoading: Bool
+    let sortKey: S3EntrySort
+    let sortDirection: SortDirection
+    let addFavorite: () -> Void
+    let editProfile: () -> Void
+    let downloadCurrentFolder: () -> Void
+    let toggleSort: (S3EntrySort) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(S3EntrySort.allCases, id: \.self) { key in
+                Button {
+                    toggleSort(key)
+                } label: {
+                    Label(title(for: key), systemImage: image(for: key))
+                }
+            }
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
+
+        Button(action: addFavorite) {
+            Label("Add Current Path to Favorites", systemImage: "star")
+        }
+        .disabled(!canAddFavorite || !canUseConnection || isLoading)
+
+        Button(action: downloadCurrentFolder) {
+            Label("Download Current Path as ZIP", systemImage: "archivebox")
+        }
+        .disabled(!canUseConnection || isLoading)
+
+        Divider()
+
+        Button(action: editProfile) {
+            Label("Edit Profile", systemImage: "slider.horizontal.3")
+        }
     }
 
     private func title(for key: S3EntrySort) -> String {
