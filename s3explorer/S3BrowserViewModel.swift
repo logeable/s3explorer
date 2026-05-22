@@ -143,8 +143,6 @@ final class S3BrowserViewModel: ObservableObject {
                 comparison = leftDate == rightDate ? .orderedSame : (leftDate < rightDate ? .orderedAscending : .orderedDescending)
             case .type:
                 comparison = left.fileExtension.localizedStandardCompare(right.fileExtension)
-            case .storageClass:
-                comparison = left.storageClassText.localizedStandardCompare(right.storageClassText)
             }
 
             if comparison == .orderedSame {
@@ -579,6 +577,18 @@ final class S3BrowserViewModel: ObservableObject {
             return
         }
         listScope = scope
+        await loadCurrentPrefix()
+    }
+
+    func clearSearch() async {
+        searchText = ""
+        selectedEntryID = nil
+
+        guard listScope == .recursive else {
+            return
+        }
+
+        listScope = .currentPath
         await loadCurrentPrefix()
     }
 

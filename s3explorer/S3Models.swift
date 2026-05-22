@@ -66,7 +66,6 @@ enum S3EntrySort: String, CaseIterable {
     case size
     case modified
     case type
-    case storageClass
 }
 
 enum SortDirection {

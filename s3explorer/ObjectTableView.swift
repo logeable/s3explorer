@@ -29,7 +29,7 @@ struct ObjectTableView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
 
         let tableView = ObjectNSTableView()
@@ -40,19 +40,19 @@ struct ObjectTableView: NSViewRepresentable {
         tableView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
         tableView.allowsMultipleSelection = false
         tableView.allowsEmptySelection = true
-        tableView.rowHeight = 38
+        tableView.rowHeight = 32
         tableView.usesAlternatingRowBackgroundColors = false
-        tableView.selectionHighlightStyle = .regular
+        tableView.selectionHighlightStyle = .none
         tableView.style = .fullWidth
-        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        tableView.columnAutoresizingStyle = .noColumnAutoresizing
         tableView.headerView = NSTableHeaderView()
-        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.intercellSpacing = NSSize(width: 0, height: 1)
 
-        addColumn(to: tableView, id: .name, title: "Name", width: 360, minWidth: 240)
-        addColumn(to: tableView, id: .size, title: "Size", width: 110, minWidth: 90, maxWidth: 140)
-        addColumn(to: tableView, id: .modified, title: "Modified", width: 160, minWidth: 140, maxWidth: 190)
-        addColumn(to: tableView, id: .type, title: "Type", width: 100, minWidth: 80, maxWidth: 130)
-        addColumn(to: tableView, id: .storageClass, title: "Storage Class", width: 130, minWidth: 110, maxWidth: 160)
+        addColumn(to: tableView, id: .name, title: "Name", width: 320, minWidth: 180)
+        addColumn(to: tableView, id: .size, title: "Size", width: 86, minWidth: 72, maxWidth: 100)
+        addColumn(to: tableView, id: .modified, title: "Modified", width: 132, minWidth: 112, maxWidth: 150)
+        addColumn(to: tableView, id: .type, title: "Type", width: 84, minWidth: 68, maxWidth: 100)
+        context.coordinator.configureColumns(in: tableView, availableWidth: scrollView.contentView.bounds.width)
 
         scrollView.documentView = tableView
         return scrollView
@@ -64,14 +64,14 @@ struct ObjectTableView: NSViewRepresentable {
         }
 
         context.coordinator.parent = self
+        context.coordinator.configureColumns(in: tableView, availableWidth: scrollView.contentView.bounds.width)
         let rowSignatures = entries.map { entry in
             [
                 entry.id,
                 entry.displayName,
                 String(entry.size),
                 entry.lastModified?.timeIntervalSince1970.description ?? "",
-                entry.eTag ?? "",
-                entry.storageClassText
+                entry.eTag ?? ""
             ].joined(separator: "|")
         }
         if context.coordinator.renderedRowSignatures != rowSignatures {
@@ -115,6 +115,7 @@ struct ObjectTableView: NSViewRepresentable {
         var parent: ObjectTableView
         var isUpdatingSelection = false
         var renderedRowSignatures: [String] = []
+        private var configuredTableWidth: CGFloat = 0
 
         init(_ parent: ObjectTableView) {
             self.parent = parent
@@ -142,8 +143,6 @@ struct ObjectTableView: NSViewRepresentable {
                 return textCell(entry.lastModified?.listText ?? "-")
             case .type:
                 return textCell(entry.isFolder ? "Folder" : (entry.fileExtension.isEmpty ? "Object" : entry.fileExtension.uppercased()))
-            case .storageClass:
-                return textCell(entry.storageClassText)
             }
         }
 
@@ -199,7 +198,13 @@ struct ObjectTableView: NSViewRepresentable {
             menu.addItem(.separator())
             menu.addItem(menuItem("Copy Key", action: #selector(copyKeyContextItem(_:)), entry: entry))
             menu.addItem(.separator())
-            menu.addItem(menuItem("Delete", action: #selector(deleteContextItem(_:)), entry: entry))
+            let deleteItem = menuItem("Delete", action: #selector(deleteContextItem(_:)), entry: entry)
+            deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            deleteItem.attributedTitle = NSAttributedString(
+                string: "Delete",
+                attributes: [.foregroundColor: NSColor.systemRed]
+            )
+            menu.addItem(deleteItem)
             return menu
         }
 
@@ -219,6 +224,11 @@ struct ObjectTableView: NSViewRepresentable {
             }
         }
 
+        func tableViewDidResize(_ tableView: ObjectNSTableView) {
+            let availableWidth = tableView.enclosingScrollView?.contentView.bounds.width ?? tableView.bounds.width
+            configureColumns(in: tableView, availableWidth: availableWidth)
+        }
+
         private func nameCell(for entry: S3Entry) -> NSTableCellView {
             let cell = NSTableCellView()
             let imageView = NSImageView()
@@ -227,7 +237,7 @@ struct ObjectTableView: NSViewRepresentable {
             imageView.translatesAutoresizingMaskIntoConstraints = false
 
             let textField = NSTextField(labelWithString: entry.displayName)
-            textField.font = .systemFont(ofSize: NSFont.systemFontSize + 0.5, weight: entry.isFolder ? .medium : .regular)
+            textField.font = .systemFont(ofSize: NSFont.systemFontSize, weight: entry.isFolder ? .medium : .regular)
             textField.textColor = .labelColor
             textField.lineBreakMode = .byTruncatingTail
             textField.translatesAutoresizingMaskIntoConstraints = false
@@ -241,9 +251,9 @@ struct ObjectTableView: NSViewRepresentable {
             NSLayoutConstraint.activate([
                 imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
                 imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                imageView.widthAnchor.constraint(equalToConstant: 19),
-                imageView.heightAnchor.constraint(equalToConstant: 19),
-                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 9),
+                imageView.widthAnchor.constraint(equalToConstant: 17),
+                imageView.heightAnchor.constraint(equalToConstant: 17),
+                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 8),
                 textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
@@ -316,6 +326,23 @@ struct ObjectTableView: NSViewRepresentable {
                     : "NSDescendingSortIndicator")
                 tableView.setIndicatorImage(NSImage(named: imageName), in: column)
             }
+        }
+
+        fileprivate func configureColumns(in tableView: NSTableView, availableWidth: CGFloat) {
+            let width = max(availableWidth - 2, 520)
+            guard abs(configuredTableWidth - width) > 1 else {
+                return
+            }
+            configuredTableWidth = width
+
+            let fixedWidth: CGFloat = 86 + 132 + 84
+            let nameWidth = max(190, width - fixedWidth)
+
+            tableView.tableColumn(withIdentifier: ColumnID.name.userInterfaceItemIdentifier)?.width = nameWidth
+            tableView.tableColumn(withIdentifier: ColumnID.size.userInterfaceItemIdentifier)?.width = 86
+            tableView.tableColumn(withIdentifier: ColumnID.modified.userInterfaceItemIdentifier)?.width = 132
+            tableView.tableColumn(withIdentifier: ColumnID.type.userInterfaceItemIdentifier)?.width = 84
+
         }
 
         private func entry(from item: NSMenuItem) -> S3Entry? {
@@ -407,7 +434,6 @@ private enum ColumnID: String {
     case size
     case modified
     case type
-    case storageClass
 
     init?(_ identifier: NSUserInterfaceItemIdentifier) {
         self.init(rawValue: identifier.rawValue)
@@ -427,8 +453,6 @@ private enum ColumnID: String {
             return .modified
         case .type:
             return .type
-        case .storageClass:
-            return .storageClass
         }
     }
 }
@@ -436,6 +460,7 @@ private enum ColumnID: String {
 protocol ObjectNSTableViewInteractionDelegate: AnyObject {
     func tableView(_ tableView: ObjectNSTableView, menuForRow row: Int) -> NSMenu?
     func tableView(_ tableView: ObjectNSTableView, handleKey event: NSEvent) -> Bool
+    func tableViewDidResize(_ tableView: ObjectNSTableView)
 }
 
 final class ObjectNSTableView: NSTableView {
@@ -459,11 +484,22 @@ final class ObjectNSTableView: NSTableView {
         }
         super.keyDown(with: event)
     }
+
+    override func layout() {
+        super.layout()
+        interactionDelegate?.tableViewDidResize(self)
+    }
 }
 
 final class ObjectTableRowView: NSTableRowView {
     private var trackingAreaToken: NSTrackingArea?
     private var isHovered = false
+
+    override var isSelected: Bool {
+        didSet {
+            needsDisplay = true
+        }
+    }
 
     override func updateTrackingAreas() {
         if let trackingAreaToken {
@@ -493,22 +529,22 @@ final class ObjectTableRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
 
-        guard !isSelected, isHovered else {
+        let rect = bounds.insetBy(dx: 5, dy: 1)
+        if isSelected {
+            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
             return
         }
 
-        let rect = bounds.insetBy(dx: 6, dy: 2)
-        NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        guard isHovered else {
+            return
+        }
+
+        NSColor.quaternaryLabelColor.withAlphaComponent(0.07).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        guard selectionHighlightStyle != .none else {
-            return
-        }
-
-        let rect = bounds.insetBy(dx: 6, dy: 2)
-        NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        drawBackground(in: dirtyRect)
     }
 }
