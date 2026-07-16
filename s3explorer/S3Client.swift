@@ -167,6 +167,19 @@ final class S3Client {
         return targetURL
     }
 
+    func downloadURL(for entry: S3Entry, expiresIn: Int = 3_600) throws -> URL {
+        guard !entry.isFolder else {
+            throw S3Error.invalidRequest("Download links can only be created for files.")
+        }
+        guard let url = buildURL(
+            key: entry.key,
+            queryItems: [URLQueryItem(name: "response-content-disposition", value: "attachment")]
+        ) else {
+            throw S3Error.invalidConfiguration("Invalid endpoint, bucket, or object key.")
+        }
+        return try signer.presign(url, expiresIn: expiresIn)
+    }
+
     func downloadFolderAsZip(prefix: String, to destinationURL: URL, progress: @escaping (String) async -> Void) async throws {
         let files = try await listRecursive(prefix: prefix)
         if files.isEmpty {

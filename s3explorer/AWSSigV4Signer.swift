@@ -58,6 +58,56 @@ struct AWSSigV4Signer {
         return signedRequest
     }
 
+    func presign(_ url: URL, method: String = "GET", expiresIn: Int, date: Date = Date()) throws -> URL {
+        guard (1...604_800).contains(expiresIn) else {
+            throw S3Error.invalidRequest("Download links must expire between 1 second and 7 days.")
+        }
+        guard let host = url.host(percentEncoded: false),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw S3Error.invalidRequest("Missing request URL or host.")
+        }
+
+        let amzDate = Self.timestampFormatter.string(from: date)
+        let dateStamp = Self.dateFormatter.string(from: date)
+        let credentialScope = "\(dateStamp)/\(region)/\(service)/aws4_request"
+        let hostValue = url.port.map { "\(host):\($0)" } ?? host
+        var queryItems = components.queryItems ?? []
+        queryItems.append(contentsOf: [
+            URLQueryItem(name: "X-Amz-Algorithm", value: "AWS4-HMAC-SHA256"),
+            URLQueryItem(name: "X-Amz-Credential", value: "\(accessKeyID)/\(credentialScope)"),
+            URLQueryItem(name: "X-Amz-Date", value: amzDate),
+            URLQueryItem(name: "X-Amz-Expires", value: String(expiresIn)),
+            URLQueryItem(name: "X-Amz-SignedHeaders", value: "host")
+        ])
+        if !sessionToken.isEmpty {
+            queryItems.append(URLQueryItem(name: "X-Amz-Security-Token", value: sessionToken))
+        }
+
+        let canonicalQuery = Self.canonicalQuery(from: queryItems)
+        let canonicalRequest = [
+            method,
+            canonicalURI(for: url),
+            canonicalQuery,
+            "host:\(hostValue)\n",
+            "host",
+            "UNSIGNED-PAYLOAD"
+        ].joined(separator: "\n")
+        let stringToSign = [
+            "AWS4-HMAC-SHA256",
+            amzDate,
+            credentialScope,
+            Data(canonicalRequest.utf8).sha256Hex
+        ].joined(separator: "\n")
+        let signature = hmacHex(signingKey(dateStamp: dateStamp), stringToSign)
+
+        queryItems.append(URLQueryItem(name: "X-Amz-Signature", value: signature))
+        components.percentEncodedQuery = Self.canonicalQuery(from: queryItems)
+        guard let signedURL = components.url else {
+            throw S3Error.invalidRequest("Could not create the download URL.")
+        }
+        return signedURL
+    }
+
     private func canonicalHeaders(for request: URLRequest) -> [(name: String, value: String)] {
         let headers = request.allHTTPHeaderFields ?? [:]
         return headers
@@ -113,6 +163,24 @@ struct AWSSigV4Signer {
             }
         }
         return result
+    }
+
+    private static func canonicalQuery(from queryItems: [URLQueryItem]) -> String {
+        queryItems
+            .map {
+                (
+                    name: awsEncode($0.name, encodeSlash: true),
+                    value: awsEncode($0.value ?? "", encodeSlash: true)
+                )
+            }
+            .sorted {
+                if $0.name == $1.name {
+                    return $0.value < $1.value
+                }
+                return $0.name < $1.name
+            }
+            .map { "\($0.name)=\($0.value)" }
+            .joined(separator: "&")
     }
 
     private static func isUnreserved(_ byte: UInt8) -> Bool {

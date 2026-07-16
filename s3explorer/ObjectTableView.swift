@@ -17,6 +17,7 @@ struct ObjectTableView: NSViewRepresentable {
     var onPreview: (S3Entry) -> Void
     var onDownload: (S3Entry) -> Void
     var onShare: (S3Entry) -> Void
+    var onCreateDownloadLink: (S3Entry) -> Void
     var onCopyKey: (S3Entry) -> Void
     var onDelete: (S3Entry) -> Void
     var onSort: (S3EntrySort) -> Void
@@ -194,6 +195,7 @@ struct ObjectTableView: NSViewRepresentable {
                 menu.addItem(menuItem("Quick Look", action: #selector(previewContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Download", action: #selector(downloadContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Share", action: #selector(shareContextItem(_:)), entry: entry))
+                menu.addItem(menuItem("Create Download Link", action: #selector(createDownloadLinkContextItem(_:)), entry: entry))
             }
             menu.addItem(.separator())
             menu.addItem(menuItem("Copy Key", action: #selector(copyKeyContextItem(_:)), entry: entry))
@@ -409,6 +411,14 @@ struct ObjectTableView: NSViewRepresentable {
             }
             parent.selection = entry.id
             parent.onShare(entry)
+        }
+
+        @objc private func createDownloadLinkContextItem(_ sender: NSMenuItem) {
+            guard let entry = entry(from: sender) else {
+                return
+            }
+            parent.selection = entry.id
+            parent.onCreateDownloadLink(entry)
         }
 
         @objc private func copyKeyContextItem(_ sender: NSMenuItem) {

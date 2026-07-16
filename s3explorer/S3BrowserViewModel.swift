@@ -187,6 +187,20 @@ final class S3BrowserViewModel: ObservableObject {
         return draft
     }
 
+    func clonedProfileDraft(from source: S3Profile) -> S3Profile {
+        let baseName = "\(source.displayName) Copy"
+        var name = baseName
+        var suffix = 2
+        let existingNames = Set(profiles.map { $0.displayName.localizedLowercase })
+
+        while existingNames.contains(name.localizedLowercase) {
+            name = "\(baseName) \(suffix)"
+            suffix += 1
+        }
+
+        return S3Profile(name: name, connection: source.connection)
+    }
+
     func connectSelectedProfileIfNeeded() async {
         guard hasUsableConnection else {
             client = nil
@@ -453,6 +467,27 @@ final class S3BrowserViewModel: ObservableObject {
             errorMessage = error.localizedDescription
             statusText = "Share failed."
             return nil
+        }
+    }
+
+    func createDownloadLink(for entry: S3Entry) {
+        guard !entry.isFolder, let client else {
+            return
+        }
+        remember(entry)
+        errorMessage = nil
+
+        do {
+            let url = try client.downloadURL(for: entry)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.setString(url.absoluteString, forType: .string) else {
+                throw S3Error.localFile("Could not copy the download link to the pasteboard.")
+            }
+            statusText = "Download link copied. It expires in 1 hour."
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Could not create download link."
         }
     }
 

@@ -69,6 +69,7 @@ struct ContentView: View {
                     isConnected: viewModel.hasLoadedCurrentPrefix && !viewModel.currentLoadFailed,
                     select: { profile in Task { await viewModel.selectProfile(profile) } },
                     edit: { editProfile(viewModel.profile) },
+                    clone: { cloneProfile(viewModel.profile) },
                     delete: {
                         let profile = viewModel.profile
                         guard ProfileDeletionConfirmation.shouldDelete(profile) else {
@@ -561,6 +562,9 @@ struct ContentView: View {
             onShare: { entry in
                 Task { await share(entry) }
             },
+            onCreateDownloadLink: { entry in
+                viewModel.createDownloadLink(for: entry)
+            },
             onCopyKey: { entry in
                 viewModel.selectedEntryID = entry.id
                 viewModel.copySelectedKey()
@@ -627,6 +631,7 @@ struct ContentView: View {
                         preview: { Task { previewURL = await preview(entry) } },
                         download: { Task { await download(entry) } },
                         share: { Task { await share(entry) } },
+                        createDownloadLink: { viewModel.createDownloadLink(for: entry) },
                         delete: { Task { await delete(entry) } }
                     )
 
@@ -665,6 +670,12 @@ struct ContentView: View {
     private func editProfile(_ profile: S3Profile) {
         profileEditorTitle = "Edit Profile"
         draftProfile = profile
+        showingProfileEditor = true
+    }
+
+    private func cloneProfile(_ profile: S3Profile) {
+        profileEditorTitle = "Clone Profile"
+        draftProfile = viewModel.clonedProfileDraft(from: profile)
         showingProfileEditor = true
     }
 
@@ -718,6 +729,7 @@ struct ProfileSelectorCard: View {
     let isConnected: Bool
     let select: (S3Profile) -> Void
     let edit: () -> Void
+    let clone: () -> Void
     let delete: () -> Void
     let add: () -> Void
 
@@ -735,6 +747,10 @@ struct ProfileSelectorCard: View {
 
             Button(action: edit) {
                 Label("Edit Current Profile", systemImage: "slider.horizontal.3")
+            }
+
+            Button(action: clone) {
+                Label("Clone Current Profile", systemImage: "square.on.square")
             }
 
             if profiles.count > 1 {
@@ -996,6 +1012,7 @@ struct InspectorActions: View {
     let preview: () -> Void
     let download: () -> Void
     let share: () -> Void
+    let createDownloadLink: () -> Void
     let delete: () -> Void
 
     var body: some View {
@@ -1016,6 +1033,16 @@ struct InspectorActions: View {
                 if !entry.isFolder {
                     InspectorActionButton(title: "Share", systemImage: "square.and.arrow.up", action: share)
                 }
+            }
+
+            if !entry.isFolder {
+                Button(action: createDownloadLink) {
+                    Label("Create Download Link", systemImage: "link.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Create a 1-hour download link and copy it")
             }
 
             Button(role: .destructive, action: delete) {
