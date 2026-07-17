@@ -470,7 +470,7 @@ final class S3BrowserViewModel: ObservableObject {
         }
     }
 
-    func createDownloadLink(for entry: S3Entry) {
+    func createDownloadLink(for entry: S3Entry, expiresIn: Int) {
         guard !entry.isFolder, let client else {
             return
         }
@@ -478,17 +478,35 @@ final class S3BrowserViewModel: ObservableObject {
         errorMessage = nil
 
         do {
-            let url = try client.downloadURL(for: entry)
+            let url = try client.downloadURL(for: entry, expiresIn: expiresIn)
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             guard pasteboard.setString(url.absoluteString, forType: .string) else {
                 throw S3Error.localFile("Could not copy the download link to the pasteboard.")
             }
-            statusText = "Download link copied. It expires in 1 hour."
+            statusText = "Download link copied. It expires in \(downloadLinkDurationText(expiresIn))."
         } catch {
             errorMessage = error.localizedDescription
             statusText = "Could not create download link."
         }
+    }
+
+    private func downloadLinkDurationText(_ seconds: Int) -> String {
+        let value: Int
+        let unit: String
+
+        if seconds.isMultiple(of: 86_400) {
+            value = seconds / 86_400
+            unit = "day"
+        } else if seconds.isMultiple(of: 3_600) {
+            value = seconds / 3_600
+            unit = "hour"
+        } else {
+            value = seconds / 60
+            unit = "minute"
+        }
+
+        return "\(value) \(unit)\(value == 1 ? "" : "s")"
     }
 
     func downloadSelected() async {

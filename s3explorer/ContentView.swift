@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var draftProfile = S3Profile()
     @State private var profileEditorTitle = "Connection Profile"
     @State private var isTransferTrayExpanded = true
+    @State private var downloadLinkEntry: S3Entry?
 
     var body: some View {
         NavigationSplitView {
@@ -35,6 +36,11 @@ struct ContentView: View {
             ConnectionProfileEditor(title: profileEditorTitle, profile: $draftProfile) {
                 showingProfileEditor = false
                 Task { await viewModel.saveProfileAndLoad(draftProfile) }
+            }
+        }
+        .sheet(item: $downloadLinkEntry) { entry in
+            DownloadLinkEditor(entry: entry) { expiresIn in
+                viewModel.createDownloadLink(for: entry, expiresIn: expiresIn)
             }
         }
         .alert("S3 Explorer", isPresented: errorBinding) {
@@ -563,7 +569,7 @@ struct ContentView: View {
                 Task { await share(entry) }
             },
             onCreateDownloadLink: { entry in
-                viewModel.createDownloadLink(for: entry)
+                configureDownloadLink(for: entry)
             },
             onCopyKey: { entry in
                 viewModel.selectedEntryID = entry.id
@@ -631,7 +637,7 @@ struct ContentView: View {
                         preview: { Task { previewURL = await preview(entry) } },
                         download: { Task { await download(entry) } },
                         share: { Task { await share(entry) } },
-                        createDownloadLink: { viewModel.createDownloadLink(for: entry) },
+                        createDownloadLink: { configureDownloadLink(for: entry) },
                         delete: { Task { await delete(entry) } }
                     )
 
@@ -677,6 +683,10 @@ struct ContentView: View {
         profileEditorTitle = "Clone Profile"
         draftProfile = viewModel.clonedProfileDraft(from: profile)
         showingProfileEditor = true
+    }
+
+    private func configureDownloadLink(for entry: S3Entry) {
+        downloadLinkEntry = entry
     }
 
     private func download(_ entry: S3Entry) async {
@@ -1042,7 +1052,7 @@ struct InspectorActions: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Create a 1-hour download link and copy it")
+                .help("Set an expiration time, create a download link, and copy it")
             }
 
             Button(role: .destructive, action: delete) {
@@ -1054,6 +1064,115 @@ struct InspectorActions: View {
             .controlSize(.small)
         }
         .disabled(isLoading)
+    }
+}
+
+private enum DownloadLinkExpirationUnit: String, CaseIterable, Identifiable {
+    case minutes
+    case hours
+    case days
+
+    var id: Self { self }
+
+    var seconds: Int {
+        switch self {
+        case .minutes: 60
+        case .hours: 3_600
+        case .days: 86_400
+        }
+    }
+
+    var maximumAmount: Int {
+        switch self {
+        case .minutes: 10_080
+        case .hours: 168
+        case .days: 7
+        }
+    }
+
+    var title: String { rawValue.capitalized }
+}
+
+private struct DownloadLinkEditor: View {
+    let entry: S3Entry
+    let create: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var amount = 7
+    @State private var unit = DownloadLinkExpirationUnit.days
+
+    private var isValid: Bool {
+        (1...unit.maximumAmount).contains(amount)
+    }
+
+    private var expirationSeconds: Int {
+        amount * unit.seconds
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Create Download Link")
+                    .font(.title2.weight(.semibold))
+                Text(entry.displayName)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Form {
+                Section("Validity") {
+                    HStack {
+                        TextField("Duration", value: $amount, format: .number)
+                            .frame(width: 90)
+
+                        Stepper("", value: $amount, in: 1...unit.maximumAmount)
+                            .labelsHidden()
+
+                        Picker("Unit", selection: $unit) {
+                            ForEach(DownloadLinkExpirationUnit.allCases) { unit in
+                                Text(unit.title).tag(unit)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+
+                    if !isValid {
+                        Text("Enter a value from 1 to \(unit.maximumAmount) \(unit.rawValue).")
+                            .foregroundStyle(.red)
+                    }
+
+                    Text("S3 download links can remain valid for up to 7 days.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Create and Copy") {
+                    create(expirationSeconds)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isValid)
+            }
+        }
+        .padding(22)
+        .frame(width: 440, height: 330)
+        .onChange(of: unit) { oldUnit, newUnit in
+            let seconds = amount * oldUnit.seconds
+            let convertedAmount = Int(ceil(Double(seconds) / Double(newUnit.seconds)))
+            amount = min(newUnit.maximumAmount, max(1, convertedAmount))
+        }
     }
 }
 
