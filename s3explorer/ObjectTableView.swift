@@ -10,7 +10,7 @@ import SwiftUI
 
 struct ObjectTableView: NSViewRepresentable {
     var entries: [S3Entry]
-    @Binding var selection: S3Entry.ID?
+    @Binding var selection: [S3Entry.ID]
     var sortKey: S3EntrySort
     var sortDirection: SortDirection
     var onActivate: (S3Entry) -> Void
@@ -20,6 +20,8 @@ struct ObjectTableView: NSViewRepresentable {
     var onCreateDownloadLink: (S3Entry) -> Void
     var onCopyKey: (S3Entry) -> Void
     var onDelete: (S3Entry) -> Void
+    var onDownloadSelected: () -> Void
+    var onDeleteSelected: () -> Void
     var onSort: (S3EntrySort) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -39,7 +41,7 @@ struct ObjectTableView: NSViewRepresentable {
         tableView.dataSource = context.coordinator
         tableView.target = context.coordinator
         tableView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
-        tableView.allowsMultipleSelection = false
+        tableView.allowsMultipleSelection = true
         tableView.allowsEmptySelection = true
         tableView.rowHeight = 32
         tableView.usesAlternatingRowBackgroundColors = false
@@ -83,13 +85,9 @@ struct ObjectTableView: NSViewRepresentable {
         context.coordinator.isUpdatingSelection = true
         context.coordinator.updateSortIndicator(in: tableView)
 
-        if let selection,
-           let selectedIndex = entries.firstIndex(where: { $0.id == selection }) {
-            tableView.selectRowIndexes(IndexSet(integer: selectedIndex), byExtendingSelection: false)
-            tableView.scrollRowToVisible(selectedIndex)
-        } else {
-            tableView.deselectAll(nil)
-        }
+        let selectedIndexes = IndexSet(entries.enumerated().compactMap { selection.contains($0.element.id) ? $0.offset : nil })
+        tableView.selectRowIndexes(selectedIndexes, byExtendingSelection: false)
+        if let selectedIndex = selectedIndexes.first { tableView.scrollRowToVisible(selectedIndex) }
 
         context.coordinator.isUpdatingSelection = false
     }
@@ -157,13 +155,11 @@ struct ObjectTableView: NSViewRepresentable {
                 return
             }
 
-            let selectedRow = tableView.selectedRow
-            guard selectedRow >= 0, selectedRow < parent.entries.count else {
-                parent.selection = nil
-                return
+            let selectedRows = tableView.selectedRowIndexes
+            parent.selection = selectedRows.compactMap { row in
+                guard row >= 0, row < parent.entries.count else { return nil }
+                return parent.entries[row].id
             }
-
-            parent.selection = parent.entries[selectedRow].id
         }
 
         func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
@@ -185,9 +181,19 @@ struct ObjectTableView: NSViewRepresentable {
             }
 
             let entry = parent.entries[row]
-            parent.selection = entry.id
+            if !tableView.selectedRowIndexes.contains(row) {
+                tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                parent.selection = [entry.id]
+            }
 
             let menu = NSMenu()
+            if tableView.selectedRowIndexes.count > 1 {
+                menu.addItem(menuItem("Download Selected Items…", action: #selector(downloadSelectedContextItems(_:)), entry: entry))
+                let deleteSelected = menuItem("Delete Selected Items…", action: #selector(deleteSelectedContextItems(_:)), entry: entry)
+                deleteSelected.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+                menu.addItem(deleteSelected)
+                return menu
+            }
             if entry.isFolder {
                 menu.addItem(menuItem("Open", action: #selector(openContextItem(_:)), entry: entry))
                 menu.addItem(menuItem("Download as ZIP", action: #selector(downloadContextItem(_:)), entry: entry))
@@ -219,7 +225,11 @@ struct ObjectTableView: NSViewRepresentable {
                 preview(row: tableView.selectedRow)
                 return true
             case 51, 117:
-                delete(row: tableView.selectedRow)
+                if tableView.selectedRowIndexes.count > 1 {
+                    parent.onDeleteSelected()
+                } else {
+                    delete(row: tableView.selectedRow)
+                }
                 return true
             default:
                 return false
@@ -357,7 +367,7 @@ struct ObjectTableView: NSViewRepresentable {
             }
 
             let entry = parent.entries[row]
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onActivate(entry)
         }
 
@@ -367,7 +377,7 @@ struct ObjectTableView: NSViewRepresentable {
             }
 
             let entry = parent.entries[row]
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onPreview(entry)
         }
 
@@ -377,7 +387,7 @@ struct ObjectTableView: NSViewRepresentable {
             }
 
             let entry = parent.entries[row]
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onDelete(entry)
         }
 
@@ -385,7 +395,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onActivate(entry)
         }
 
@@ -393,7 +403,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onPreview(entry)
         }
 
@@ -401,7 +411,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onDownload(entry)
         }
 
@@ -409,7 +419,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onShare(entry)
         }
 
@@ -417,7 +427,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onCreateDownloadLink(entry)
         }
 
@@ -425,7 +435,7 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onCopyKey(entry)
         }
 
@@ -433,8 +443,16 @@ struct ObjectTableView: NSViewRepresentable {
             guard let entry = entry(from: sender) else {
                 return
             }
-            parent.selection = entry.id
+            parent.selection = [entry.id]
             parent.onDelete(entry)
+        }
+
+        @objc private func downloadSelectedContextItems(_ sender: NSMenuItem) {
+            parent.onDownloadSelected()
+        }
+
+        @objc private func deleteSelectedContextItems(_ sender: NSMenuItem) {
+            parent.onDeleteSelected()
         }
     }
 }
@@ -484,7 +502,9 @@ final class ObjectNSTableView: NSTableView {
             return nil
         }
 
-        selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        if !selectedRowIndexes.contains(row) {
+            selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
         return interactionDelegate?.tableView(self, menuForRow: row)
     }
 

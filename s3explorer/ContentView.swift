@@ -295,6 +295,7 @@ struct ContentView: View {
 
             toolbarSearchField(width: 220)
             toolbarScopePicker
+            batchActions
             toolbarUploadMenu(prominent: true)
             toolbarOptionsMenu
         }
@@ -309,6 +310,7 @@ struct ContentView: View {
 
             toolbarSearchField(width: 180)
             toolbarScopeMenu
+            batchActions
             toolbarUploadMenu(prominent: false)
             toolbarOptionsMenu
         }
@@ -321,6 +323,7 @@ struct ContentView: View {
             Spacer(minLength: 8)
 
             toolbarSearchField(width: 150)
+            batchActions
             toolbarCompactActionsMenu
         }
     }
@@ -344,6 +347,30 @@ struct ContentView: View {
             .disabled(!viewModel.canGoForward || viewModel.isLoading)
         }
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private var batchActions: some View {
+        if viewModel.selectedEntries.count > 1 {
+            Menu {
+                Button {
+                    Task { await viewModel.downloadSelectedEntries() }
+                } label: {
+                    Label("Download Selected Items…", systemImage: "arrow.down.circle")
+                }
+
+                Button(role: .destructive) {
+                    Task { await viewModel.deleteSelectedEntries() }
+                } label: {
+                    Label("Delete Selected Items…", systemImage: "trash")
+                }
+            } label: {
+                Label("\(viewModel.selectedEntries.count) Selected", systemImage: "checkmark.circle")
+            }
+            .help("Batch actions for selected items")
+            .disabled(viewModel.isLoading)
+            .fixedSize()
+        }
     }
 
     private var toolbarLocationControls: some View {
@@ -553,7 +580,13 @@ struct ContentView: View {
     private var objectTable: some View {
         ObjectTableView(
             entries: viewModel.filteredEntries,
-            selection: $viewModel.selectedEntryID,
+            selection: Binding(
+                get: { viewModel.selectedEntryIDs },
+                set: { ids in
+                    viewModel.selectedEntryID = ids.last
+                    viewModel.selectedEntryIDs = ids
+                }
+            ),
             sortKey: viewModel.sortKey,
             sortDirection: viewModel.sortDirection,
             onActivate: { entry in
@@ -578,6 +611,8 @@ struct ContentView: View {
             onDelete: { entry in
                 Task { await delete(entry) }
             },
+            onDownloadSelected: { Task { await viewModel.downloadSelectedEntries() } },
+            onDeleteSelected: { Task { await viewModel.deleteSelectedEntries() } },
             onSort: viewModel.toggleSort
         )
     }

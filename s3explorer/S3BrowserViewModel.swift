@@ -24,7 +24,14 @@ final class S3BrowserViewModel: ObservableObject {
     @Published var profile = S3Profile()
     @Published var currentPrefix = ""
     @Published var entries: [S3Entry] = []
-    @Published var selectedEntryID: S3Entry.ID?
+    @Published var selectedEntryID: S3Entry.ID? {
+        didSet {
+            if oldValue != selectedEntryID {
+                selectedEntryIDs = selectedEntryID.map { [$0] } ?? []
+            }
+        }
+    }
+    @Published var selectedEntryIDs: [S3Entry.ID] = []
     @Published var isLoading = false
     @Published var statusText = "Create a connection profile to start browsing."
     @Published var errorMessage: String?
@@ -69,6 +76,11 @@ final class S3BrowserViewModel: ObservableObject {
 
     var selectedEntry: S3Entry? {
         entries.first { $0.id == selectedEntryID }
+    }
+
+    var selectedEntries: [S3Entry] {
+        let selectedIDs = Set(selectedEntryIDs)
+        return filteredEntries.filter { selectedIDs.contains($0.id) }
     }
 
     var hasProfiles: Bool {
@@ -309,6 +321,7 @@ final class S3BrowserViewModel: ObservableObject {
                 entries = try await client.listRecursive(prefix: currentPrefix)
             }
             selectedEntryID = nil
+            selectedEntryIDs = []
             statusText = "\(entries.count) item\(entries.count == 1 ? "" : "s") in \(breadcrumbText)"
         } catch {
             errorMessage = error.localizedDescription
@@ -522,6 +535,65 @@ final class S3BrowserViewModel: ObservableObject {
         }
     }
 
+    func downloadSelectedEntries() async {
+        let selected = selectedEntries
+        guard !selected.isEmpty, let client else { return }
+
+        let panel = NSOpenPanel()
+        panel.title = "Choose a destination for the selected items"
+        panel.message = "Each selected object will be downloaded here. Selected prefixes will be saved as ZIP files."
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        var failures: [String] = []
+        for (index, entry) in selected.enumerated() {
+            do {
+                statusText = "Downloading \(index + 1) of \(selected.count): \(entry.displayName)"
+                let fileName = entry.isFolder ? entry.displayName + ".zip" : entry.displayName
+                let target = uniqueDestination(in: destination, fileName: fileName)
+                if entry.isFolder {
+                    try await client.downloadFolderAsZip(prefix: entry.key, to: target) { _ in }
+                } else {
+                    try await client.downloadObject(key: entry.key, to: target)
+                }
+            } catch {
+                failures.append("\(entry.displayName): \(error.localizedDescription)")
+            }
+        }
+
+        if failures.isEmpty {
+            statusText = "Downloaded \(selected.count) selected item\(selected.count == 1 ? "" : "s") to \(destination.path)"
+        } else {
+            statusText = "Downloaded \(selected.count - failures.count) of \(selected.count) selected items."
+            errorMessage = failures.joined(separator: "\n")
+        }
+    }
+
+    private func uniqueDestination(in directory: URL, fileName: String) -> URL {
+        let fileManager = FileManager.default
+        let candidate = directory.appendingPathComponent(fileName)
+        guard fileManager.fileExists(atPath: candidate.path) else { return candidate }
+
+        let source = URL(fileURLWithPath: fileName)
+        let base = source.deletingPathExtension().lastPathComponent
+        let suffix = source.pathExtension
+        var index = 2
+        while true {
+            let name = suffix.isEmpty ? "\(base) (\(index))" : "\(base) (\(index)).\(suffix)"
+            let next = directory.appendingPathComponent(name)
+            if !fileManager.fileExists(atPath: next.path) { return next }
+            index += 1
+        }
+    }
+
     func downloadCurrentFolder() async {
         let defaultName = currentPrefix.isEmpty
             ? (bucketName.isEmpty ? "bucket" : bucketName) + ".zip"
@@ -540,6 +612,41 @@ final class S3BrowserViewModel: ObservableObject {
         } else {
             await deleteObject(entry: selectedEntry, client: client)
         }
+    }
+
+    func deleteSelectedEntries() async {
+        let selected = selectedEntries
+        guard !selected.isEmpty, let client else { return }
+
+        isLoading = true
+        errorMessage = nil
+        statusText = "Preparing to delete selected items"
+
+        do {
+            var keySet = Set(selected.filter { !$0.isFolder }.map(\.key))
+            for folder in selected where folder.isFolder {
+                let descendants = try await client.listRecursive(prefix: folder.key)
+                keySet.formUnion(descendants.map(\.key))
+                keySet.insert(folder.key)
+            }
+            let keys = keySet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            isLoading = false
+            guard DeleteConfirmation.shouldDeleteEntries(selected, keys: keys) else {
+                statusText = "Delete cancelled."
+                return
+            }
+
+            isLoading = true
+            try await client.deleteObjects(keys: keys) { [weak self] key in
+                await MainActor.run { self?.statusText = "Deleting \(key)" }
+            }
+            await loadCurrentPrefix()
+            statusText = "Deleted \(selected.count) selected item\(selected.count == 1 ? "" : "s") and \(keys.count) object\(keys.count == 1 ? "" : "s")."
+        } catch {
+            errorMessage = error.localizedDescription
+            statusText = "Could not delete selected items."
+        }
+        isLoading = false
     }
 
     func uploadFiles() async {
@@ -636,6 +743,7 @@ final class S3BrowserViewModel: ObservableObject {
     func clearSearch() async {
         searchText = ""
         selectedEntryID = nil
+        selectedEntryIDs = []
 
         guard listScope == .recursive else {
             return
@@ -1200,6 +1308,18 @@ private enum UploadConfirmation {
 }
 
 enum DeleteConfirmation {
+    @MainActor
+    static func shouldDeleteEntries(_ entries: [S3Entry], keys: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(entries.count) selected items?"
+        alert.informativeText = "This permanently deletes \(keys.count) S3 object\(keys.count == 1 ? "" : "s"), including all objects under selected prefixes."
+        alert.alertStyle = .critical
+        alert.accessoryView = ConfirmationAccessoryView.makeKeyPreview(title: "Objects to delete", keys: keys)
+        alert.addButton(withTitle: "Delete \(keys.count) Object\(keys.count == 1 ? "" : "s")")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     @MainActor
     static func shouldDeleteObject(_ entry: S3Entry) -> Bool {
         let alert = NSAlert()
