@@ -22,7 +22,7 @@ S3 Explorer 是一个 macOS 原生 S3 对象存储浏览器，面向日常查看
 2. 填写 Endpoint、Region、Bucket、Access Key ID、Secret Access Key 和可选 Session Token。
 3. 对于 MinIO、R2 等 S3 兼容服务，通常需要开启 path-style endpoint。
 4. 保存后应用会自动连接并加载 Bucket 根目录。
-5. 在对象列表中单击选择，双击打开目录或 Quick Look 文件。
+5. 在对象列表中单击选择，双击打开目录或 Quick Look 文件；也可以点击路径栏右侧的跳转按钮，粘贴目录路径或对象 key 直接定位。对象 key 会打开其所在目录。
 
 ## 预览支持
 

@@ -349,6 +349,55 @@ final class S3BrowserViewModel: ObservableObject {
         await navigate(to: prefix)
     }
 
+    func openPath(_ input: String) async {
+        guard let client else { return }
+
+        var path = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.lowercased().hasPrefix("s3://") {
+            let remainder = String(path.dropFirst("s3://".count))
+            let components = remainder.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let suppliedBucket = components.first.map(String.init), suppliedBucket == bucketName else {
+                errorMessage = "This path does not belong to the selected bucket (\(bucketName))."
+                return
+            }
+            path = components.count > 1 ? String(components[1]) : ""
+        } else {
+            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if path == bucketName {
+                path = ""
+            } else if path.hasPrefix(bucketName + "/") {
+                path = String(path.dropFirst(bucketName.count + 1))
+            }
+        }
+
+        path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        searchText = ""
+        guard !path.isEmpty else {
+            await navigate(to: "")
+            return
+        }
+
+        let directoryPrefix = path + "/"
+        do {
+            let directoryEntries = try await client.list(prefix: directoryPrefix)
+            if !directoryEntries.isEmpty {
+                await navigate(to: directoryPrefix)
+                return
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        let parentPrefix: String
+        if let separator = path.lastIndex(of: "/") {
+            parentPrefix = String(path[..<separator])
+        } else {
+            parentPrefix = ""
+        }
+        await navigate(to: parentPrefix.isEmpty ? "" : parentPrefix + "/")
+    }
+
     func goUp() async {
         guard canGoUp else {
             return

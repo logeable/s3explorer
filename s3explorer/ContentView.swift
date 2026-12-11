@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var profileEditorTitle = "Connection Profile"
     @State private var isTransferTrayExpanded = true
     @State private var downloadLinkEntry: S3Entry?
+    @State private var showingPathJump = false
 
     var body: some View {
         NavigationSplitView {
@@ -41,6 +42,12 @@ struct ContentView: View {
         .sheet(item: $downloadLinkEntry) { entry in
             DownloadLinkEditor(entry: entry) { expiresIn in
                 viewModel.createDownloadLink(for: entry, expiresIn: expiresIn)
+            }
+        }
+        .sheet(isPresented: $showingPathJump) {
+            PathJumpSheet(isLoading: viewModel.isLoading) { path in
+                showingPathJump = false
+                Task { await viewModel.openPath(path) }
             }
         }
         .alert("S3 Explorer", isPresented: errorBinding) {
@@ -278,6 +285,15 @@ struct ContentView: View {
                     Task { await viewModel.goTo(prefix: prefix) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    showingPathJump = true
+                } label: {
+                    Image(systemName: "arrow.turn.down.right")
+                }
+                .buttonStyle(.plain)
+                .help("Go to Path…")
+                .disabled(!viewModel.hasUsableConnection || viewModel.isLoading)
             }
             .padding(.horizontal, 12)
             .padding(.top, 2)
@@ -765,6 +781,45 @@ struct ContentView: View {
                 }
             }
         )
+    }
+}
+
+private struct PathJumpSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var path = ""
+    let isLoading: Bool
+    let open: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Go to Path")
+                .font(.title2.weight(.semibold))
+
+            Text("Paste an object key or directory path in the selected bucket. For an object key, its containing directory will open.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TextField("isolation_…/inspection-screenshots/11015.jpg", text: $path)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(submit)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Open Directory", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
+            }
+        }
+        .padding(24)
+        .frame(width: 500)
+    }
+
+    private func submit() {
+        let value = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        open(value)
     }
 }
 
